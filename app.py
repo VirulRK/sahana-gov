@@ -1,0 +1,982 @@
+"""
+SahanaGov — Zero-Rejection Government Preparation Assistant
+DevFest Sri Lanka 2026 (Track 1: Government Digitalisation)
+100% Citizen-Only | Hybrid Local + Cloud AI | Zero-Retention Privacy (PDPA 2027 Aligned)
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import streamlit as st
+from streamlit_local_storage import LocalStorage
+
+from ai_engine import (
+    analyze_citizen_request,
+    generate_paper_form_guide,
+    get_loaded_pdf_names,
+    verify_redacted_document,
+)
+from pdf_generator import (
+    FORM_TEMPLATES,
+    fill_nic_drp_form_pdf,
+    generate_application_pdf,
+    get_official_form_path,
+)
+from pii_scrubber import (
+    get_upload_page_count,
+    redact_pii_locally,
+    render_upload_to_jpeg_bytes,
+)
+
+LOCAL_STORAGE_KEY = "sahanagov_saved_case"
+LANGUAGE_OPTIONS = ["Auto", "English", "Sinhala", "Tamil"]
+
+st.set_page_config(
+    page_title="SahanaGov — Zero-Rejection Government Assistant",
+    page_icon="🏛️",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
+
+# Civic-tech design system: calm, trustworthy, dark & light mode native,
+# consistent rounded corners, subtle translucent surfaces, clear hierarchy
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 5rem;
+        max-width: 780px;
+    }
+
+    /* Hero Header */
+    .hero-wrap {
+        padding: 18px 22px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, rgba(15, 44, 89, 0.22), rgba(2, 132, 199, 0.10));
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        margin-bottom: 1.25rem;
+    }
+    .hero-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 6px;
+    }
+    .hero-title {
+        font-size: 1.75rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        margin: 0;
+        line-height: 1.2;
+    }
+    .hero-sub {
+        font-size: 0.94rem;
+        opacity: 0.82;
+        margin: 4px 0 10px 0;
+        line-height: 1.45;
+    }
+    .trust-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+    }
+    .trust-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.14);
+        color: #34d399;
+        border: 1px solid rgba(16, 185, 129, 0.30);
+    }
+    .notice-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.12);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        opacity: 0.88;
+    }
+
+    /* Section Micro-Labels */
+    .micro-label {
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        opacity: 0.65;
+        margin-bottom: 6px;
+    }
+
+    /* Adaptive Surface Cards (Dark & Light Mode Safe) */
+    .law-card {
+        border-radius: 12px;
+        padding: 18px 20px;
+        margin-bottom: 1rem;
+        background: rgba(245, 158, 11, 0.09);
+        border: 1px solid rgba(245, 158, 11, 0.30);
+        border-left: 4px solid #f59e0b;
+    }
+    .law-card h4, .docs-card h4 {
+        margin: 0 0 8px 0;
+        font-size: 1.05rem;
+        font-weight: 600;
+    }
+    .law-card p {
+        margin: 0 0 8px 0;
+        line-height: 1.55;
+        font-size: 0.94rem;
+    }
+    .citation-box {
+        font-size: 0.84rem;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: rgba(245, 158, 11, 0.10);
+        border: 1px solid rgba(245, 158, 11, 0.22);
+        margin-top: 8px;
+    }
+    .docs-card {
+        border-radius: 12px;
+        padding: 18px 20px;
+        margin-bottom: 1rem;
+        background: rgba(14, 165, 233, 0.08);
+        border: 1px solid rgba(14, 165, 233, 0.26);
+        border-left: 4px solid #0ea5e9;
+    }
+
+    /* Office Sequence Stepper */
+    .step-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        margin-bottom: 10px;
+        line-height: 1.45;
+        font-size: 0.93rem;
+    }
+    .step-num {
+        flex-shrink: 0;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: rgba(14, 165, 233, 0.20);
+        border: 1px solid rgba(14, 165, 233, 0.45);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.78rem;
+        font-weight: 700;
+    }
+
+    /* PDPA Privacy Badge */
+    .pdpa-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: rgba(16, 185, 129, 0.15);
+        color: #34d399;
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 0.80rem;
+        font-weight: 600;
+        margin-bottom: 0.6rem;
+    }
+
+    div.stButton > button, div.stDownloadButton > button {
+        border-radius: 10px !important;
+        font-weight: 500 !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def _init_session_state() -> None:
+    defaults: dict[str, Any] = {
+        "case_data": None,
+        "user_query": "",
+        "preferred_language": "Auto",
+        "last_audio_bytes": None,
+        "last_audio_mime": "audio/wav",
+        "checked_docs": {},
+        "verified_docs": [],
+        "local_pii_ram": {"nics": [], "phones": []},
+        "extracted_fields": {},
+        "pending_redacted_bytes": None,
+        "pending_redacted_count": 0,
+        "pending_redacted_source": "",
+        "pending_sent_to_ai": False,
+        "paper_form_guide": None,
+        "generated_pdf_bytes": None,
+        "session_cleared_msg": False,
+    }
+    for key, val in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = val
+
+
+def _clear_all_session_data(local_storage: LocalStorage) -> None:
+    for key in list(st.session_state.keys()):
+        if key != "session_cleared_msg":
+            del st.session_state[key]
+    local_storage.deleteItem(LOCAL_STORAGE_KEY)
+    st.session_state["session_cleared_msg"] = True
+
+
+def _run_analysis(
+    user_text: str | None = None,
+    audio_bytes: bytes | None = None,
+    audio_mime: str = "audio/wav",
+) -> None:
+    pref_lang = st.session_state.get("preferred_language", "Auto")
+    with st.status("Preparing your personalized guidance...", expanded=True) as status:
+        try:
+            if audio_bytes:
+                st.write("🎙️ Listening and transcribing your voice recording...")
+            st.write("📚 Checking official Sri Lankan Acts, circulars, and Citizen Charters...")
+            result = analyze_citizen_request(
+                user_text=user_text,
+                audio_bytes=audio_bytes,
+                audio_mime_type=audio_mime,
+                preferred_language=pref_lang,
+            )
+            st.write("📋 Building your office sequence and readiness checklist...")
+            st.session_state["user_query"] = (user_text or "").strip() or result.get("voice_transcript", "")
+            st.session_state["last_audio_bytes"] = audio_bytes
+            st.session_state["last_audio_mime"] = audio_mime
+            st.session_state["case_data"] = result
+            st.session_state["checked_docs"] = {}
+            st.session_state["verified_docs"] = []
+            st.session_state["extracted_fields"] = {}
+            st.session_state["pending_redacted_bytes"] = None
+            st.session_state["pending_redacted_count"] = 0
+            st.session_state["pending_redacted_source"] = ""
+            st.session_state["pending_sent_to_ai"] = False
+            st.session_state["paper_form_guide"] = None
+            st.session_state["generated_pdf_bytes"] = None
+            status.update(label="Guidance ready!", state="complete", expanded=False)
+        except Exception as exc:
+            status.update(label="Could not complete analysis", state="error", expanded=True)
+            st.error(f"Could not analyze your request: {exc}")
+
+
+def _auto_tick_matching_doc(verified_doc_type: str, required_docs: list[str]) -> None:
+    """Automatically check off a matching checklist item when Gemini Vision passes a document."""
+    doc_lower = verified_doc_type.lower()
+    words = {w for w in doc_lower.replace("/", " ").split() if len(w) > 3}
+    for idx, req in enumerate(required_docs):
+        req_lower = req.lower()
+        if any(w in req_lower for w in words):
+            st.session_state["checked_docs"][str(idx)] = True
+            st.session_state[f"chk_doc_{idx}"] = True
+            break
+
+
+def _build_whatsapp_checklist_text(case_data: dict[str, Any], checked_map: dict[str, bool]) -> str:
+    service = case_data.get("service_name", "Government Service")
+    steps = case_data.get("office_sequence") or []
+    docs = case_data.get("required_documents") or []
+    est = case_data.get("estimated_time", "")
+
+    lines = [f"SahanaGov Checklist — {service}"]
+    if est:
+        lines.append(f"Estimated Time: {est}")
+    if steps:
+        lines.append("\nOffice Order:")
+        for i, s in enumerate(steps, 1):
+            lines.append(f"{i}. {s}")
+    if docs:
+        lines.append("\nDocuments to Bring:")
+        for idx, d in enumerate(docs):
+            mark = "[x]" if checked_map.get(str(idx)) else "[ ]"
+            lines.append(f"{mark} {d}")
+    return "\n".join(lines)
+
+
+_init_session_state()
+local_storage = LocalStorage()
+
+# Sidebar: Grounded Sources & One-Tap Privacy Wipe
+with st.sidebar:
+    st.subheader("🛡️ Privacy & Sources")
+    st.caption(
+        "Zero-Retention Architecture: Uploaded photos and PDFs are scrubbed locally in RAM "
+        "and never stored on any server. Saved cases stay strictly in your own browser."
+    )
+    loaded_pdfs = get_loaded_pdf_names()
+    if loaded_pdfs:
+        st.markdown(f"**Official PDFs Loaded ({len(loaded_pdfs)})**")
+        for pdf_name in loaded_pdfs:
+            st.write(f"• `{pdf_name}`")
+    else:
+        st.warning("No PDFs found in `official_pdfs/`.")
+
+    st.divider()
+    if st.button("🗑️ Wipe Session & Saved Data", type="primary", use_container_width=True, key="sidebar_clear"):
+        _clear_all_session_data(local_storage)
+        st.rerun()
+
+# Clean Civic Hero Header
+st.markdown(
+    """
+    <div class="hero-wrap">
+        <div class="hero-top">
+            <h1 class="hero-title">🏛️ SahanaGov</h1>
+            <span class="trust-pill">🛡️ PDPA 2027 Zero-Retention</span>
+        </div>
+        <p class="hero-sub">
+            Zero-Rejection Government Preparation Assistant for Sri Lanka — check laws, office order,
+            and verify documents at home before visiting the counter.
+        </p>
+        <div class="trust-row">
+            <span class="notice-pill">📄 Grounded in 9 official Sri Lankan circulars — not formal legal advice</span>
+            <span class="notice-pill">🗣️ Sinhala · Tamil · English · Singlish</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+if st.session_state.get("session_cleared_msg"):
+    st.success("All temporary session data and browser-saved progress have been wiped.")
+    st.session_state["session_cleared_msg"] = False
+
+# Module 6: Browser localStorage Resume Banner
+saved_raw = local_storage.getItem(LOCAL_STORAGE_KEY)
+if saved_raw and st.session_state["case_data"] is None:
+    try:
+        saved_payload = json.loads(saved_raw) if isinstance(saved_raw, str) else saved_raw
+        saved_service = saved_payload.get("case_data", {}).get("service_name", "Saved Case")
+        col_msg, col_btn = st.columns([3, 1.3])
+        with col_msg:
+            st.info(f"Welcome back! Resume your saved case on this device: **{saved_service}**")
+        with col_btn:
+            if st.button("Resume Case", type="primary", use_container_width=True):
+                st.session_state["case_data"] = saved_payload.get("case_data")
+                st.session_state["user_query"] = saved_payload.get("user_query", "")
+                st.session_state["verified_docs"] = saved_payload.get("verified_docs", [])
+                st.session_state["checked_docs"] = saved_payload.get("checked_docs", {})
+                if saved_payload.get("preferred_language") in LANGUAGE_OPTIONS:
+                    st.session_state["preferred_language"] = saved_payload["preferred_language"]
+                st.rerun()
+    except Exception:
+        pass
+
+# Feature 1: Output Language Switcher + Quick-Start Scenario Presets
+top_label_col, lang_col = st.columns([2.2, 1.2])
+with top_label_col:
+    st.markdown(
+        '<div class="micro-label" style="padding-top:10px;">Quick Demo Scenarios — or ask anything below</div>',
+        unsafe_allow_html=True,
+    )
+with lang_col:
+    selected_lang = st.selectbox(
+        "Output Language",
+        options=LANGUAGE_OPTIONS,
+        index=LANGUAGE_OPTIONS.index(st.session_state.get("preferred_language", "Auto")),
+        label_visibility="collapsed",
+        help="Choose the language for your cards, checklist, and guides (Auto matches your input).",
+    )
+    st.session_state["preferred_language"] = selected_lang
+
+demo_cols = st.columns(3)
+if demo_cols[0].button("🧱 Boundary Wall Rule", use_container_width=True, help="UDA Section 57(2) Blind Wall law check"):
+    _run_analysis(user_text="Can I build a boundary wall with windows facing my neighbor?")
+if demo_cols[1].button("🏪 Income Certificate", use_container_width=True, help="Paper-only GN → DS workflow"):
+    _run_analysis(user_text="I run a small shop and need an income certificate from the Divisional Secretariat.")
+if demo_cols[2].button("🌳 Jackfruit Trees", use_container_width=True, help="Singlish full-stack demo with 2000 Amendment"):
+    _run_analysis(user_text="Mage watte kos gas 4k kapanna ona geyak hadanna")
+
+# Unified Text + Mic Bar (always accessible at the bottom)
+prompt = st.chat_input(
+    "Ask in Sinhala, Tamil, English, or Singlish — or tap the mic to speak...",
+    accept_audio=True,
+)
+
+if prompt is not None:
+    prompt_text = (prompt.text or "").strip() if hasattr(prompt, "text") else str(prompt).strip()
+    prompt_audio = getattr(prompt, "audio", None)
+    audio_bytes = prompt_audio.getvalue() if prompt_audio is not None else None
+    audio_mime = (getattr(prompt_audio, "type", None) or "audio/wav") if prompt_audio is not None else "audio/wav"
+
+    if prompt_text or audio_bytes:
+        _run_analysis(
+            user_text=prompt_text or None,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
+        )
+
+# Render Dynamic Results
+case_data: dict[str, Any] | None = st.session_state.get("case_data")
+
+if case_data:
+    intent = case_data.get("intent", "both")
+    form_type = case_data.get("form_type", "none")
+    service_name = case_data.get("service_name", "Government Service")
+    detected_lang = case_data.get("detected_language", "English")
+    output_lang = (
+        detected_lang
+        if st.session_state.get("preferred_language", "Auto") == "Auto"
+        else st.session_state["preferred_language"]
+    )
+    is_grounded = case_data.get("is_grounded_in_official_pdfs", True)
+    voice_transcript = case_data.get("voice_transcript", "")
+
+    # Query / Voice Playback Echo
+    if st.session_state.get("last_audio_bytes"):
+        st.audio(
+            st.session_state["last_audio_bytes"],
+            format=st.session_state.get("last_audio_mime", "audio/wav"),
+        )
+    if voice_transcript:
+        st.caption(f"🎙️ **Heard from voice:** {voice_transcript}")
+    elif st.session_state.get("user_query"):
+        st.caption(f"💬 **Your request:** {st.session_state['user_query']}")
+
+    # Result Title & Grounding Trust Signal
+    header_col, meta_col = st.columns([3, 1.4])
+    with header_col:
+        st.subheader(f"📋 {service_name}")
+    with meta_col:
+        if is_grounded:
+            st.markdown(
+                '<div style="text-align:right;padding-top:10px;"><span class="trust-pill">✅ Official PDF Grounded</span></div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                '<div style="text-align:right;padding-top:10px;"><span class="notice-pill">ℹ️ General Guidance</span></div>',
+                unsafe_allow_html=True,
+            )
+
+    if not is_grounded:
+        st.warning(
+            "This topic isn't inside the loaded official PDFs yet. No Act citations were invented — "
+            "please confirm exact requirements with the relevant Sri Lankan office."
+        )
+
+    # Card 1: Rules & Laws Card (shown for "law_only" or "both")
+    if intent in ("law_only", "both") and (case_data.get("law_summary") or case_data.get("law_citation")):
+        law_summary = case_data.get("law_summary", "")
+        law_citation = case_data.get("law_citation", "")
+        st.markdown(
+            f'<div class="law-card">'
+            f"<h4>⚖️ Rules & Laws You Must Know</h4>"
+            f"<p>{law_summary}</p>"
+            f'<div class="citation-box"><strong>Official Citation:</strong> {law_citation}</div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    # Card 2: Office Sequence, Functional Readiness Checklist & Action Tabs (shown for "docs_only" or "both")
+    if intent in ("docs_only", "both"):
+        office_sequence = case_data.get("office_sequence") or []
+        required_docs = case_data.get("required_documents") or []
+        estimated_time = case_data.get("estimated_time", "")
+
+        steps_html = "".join(
+            f'<div class="step-item"><span class="step-num">{i}</span><span>{step}</span></div>'
+            for i, step in enumerate(office_sequence, start=1)
+        )
+        time_html = (
+            f'<div style="margin-top:10px;font-size:0.86rem;opacity:0.88;">'
+            f"<strong>⏱️ Citizen Charter Time:</strong> {estimated_time}</div>"
+            if estimated_time
+            else ""
+        )
+        st.markdown(
+            f'<div class="docs-card">'
+            f"<h4>🏢 Where to Go (Exact Office Sequence)</h4>"
+            f"{steps_html}"
+            f"{time_html}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        # Clean Tabbed Workspace
+        tab_labels = ["✅ Document Checklist", "🛡️ Verify Docs (PDPA-Safe)"]
+        if form_type == "online_pdf":
+            tab_labels.append("📄 Print-Ready PDF")
+        elif form_type == "paper_only":
+            tab_labels.append("📸 Blank Form Guide")
+
+        tabs = st.tabs(tab_labels)
+
+        # TAB 1: Functional Readiness Checklist (Goal Gradient starts at 20%)
+        with tabs[0]:
+            if required_docs:
+                total_docs = len(required_docs)
+                checked_count = 0
+                for idx, doc_item in enumerate(required_docs):
+                    default_checked = bool(st.session_state["checked_docs"].get(str(idx), False))
+                    is_checked = st.checkbox(
+                        doc_item,
+                        value=default_checked,
+                        key=f"chk_doc_{idx}",
+                    )
+                    st.session_state["checked_docs"][str(idx)] = is_checked
+                    if is_checked:
+                        checked_count += 1
+
+                readiness_pct = int(20 + (80 * checked_count / total_docs))
+                st.progress(readiness_pct / 100.0)
+                if checked_count == total_docs:
+                    st.success(
+                        f"🎉 **{readiness_pct}% Ready!** All {total_docs} required documents are checked off. "
+                        "Bring originals to the counter."
+                    )
+                else:
+                    remaining = total_docs - checked_count
+                    st.caption(
+                        f"**Counter Readiness: {readiness_pct}%** — {checked_count} of {total_docs} documents ready "
+                        f"({remaining} remaining). Tick items as you pack them, or verify them in the next tab to auto-check."
+                    )
+
+                with st.expander("📲 Copy WhatsApp-Ready Checklist (for family or communication shop)"):
+                    st.code(
+                        _build_whatsapp_checklist_text(case_data, st.session_state["checked_docs"]),
+                        language=None,
+                    )
+            else:
+                st.info("No supporting documents required for this step.")
+
+        # TAB 2: Feature 2 (Multi-Page PDF Picker) + Feature 3 (Two-Step Privacy Gate)
+        with tabs[1]:
+            st.caption(
+                "Upload a photo or PDF of your deed, house plan, or business registration. "
+                "Step 1 masks your NIC and phone locally so you can inspect the black boxes BEFORE Step 2 sends anything to AI."
+            )
+
+            uploaded_doc = st.file_uploader(
+                "Upload supporting document (JPG, PNG, or PDF)",
+                type=["jpg", "jpeg", "png", "pdf"],
+                key="doc_uploader",
+            )
+
+            doc_page_idx = 0
+            if uploaded_doc is not None:
+                raw_doc_bytes = uploaded_doc.getvalue()
+                total_pages = get_upload_page_count(raw_doc_bytes, filename=uploaded_doc.name)
+                if total_pages > 1:
+                    selected_page = st.number_input(
+                        f"Select PDF page to inspect (1 – {total_pages})",
+                        min_value=1,
+                        max_value=total_pages,
+                        value=1,
+                        step=1,
+                        key="doc_pdf_page",
+                    )
+                    doc_page_idx = int(selected_page) - 1
+
+                # Step 1: Local-only PII redaction (0 bytes sent to cloud)
+                if st.button("1. Mask PII Locally (Preview Only)", type="primary", use_container_width=True):
+                    with st.status("Running 100% on-device EasyOCR PII scrubber...", expanded=True) as mask_status:
+                        st.write("Scanning image locally and blacking out NIC & phone numbers...")
+                        redacted_bytes, detected_pii = redact_pii_locally(
+                            raw_doc_bytes,
+                            filename=uploaded_doc.name,
+                            page_index=doc_page_idx,
+                        )
+                        for nic in detected_pii.get("nics", []):
+                            if nic not in st.session_state["local_pii_ram"]["nics"]:
+                                st.session_state["local_pii_ram"]["nics"].append(nic)
+                        for phone in detected_pii.get("phones", []):
+                            if phone not in st.session_state["local_pii_ram"]["phones"]:
+                                st.session_state["local_pii_ram"]["phones"].append(phone)
+
+                        st.session_state["pending_redacted_bytes"] = redacted_bytes
+                        st.session_state["pending_redacted_count"] = detected_pii.get("redacted_count", 0)
+                        st.session_state["pending_redacted_source"] = f"{uploaded_doc.name} (Page {doc_page_idx + 1})"
+                        st.session_state["pending_sent_to_ai"] = False
+                        mask_status.update(
+                            label="Local PII masking complete — nothing sent to cloud yet!",
+                            state="complete",
+                            expanded=False,
+                        )
+
+            # Side-by-side Preview & Step 2 Confirmation + Results
+            if st.session_state.get("pending_redacted_bytes") or st.session_state["verified_docs"]:
+                prev_col, res_col = st.columns([1.05, 1.15], gap="medium")
+                with prev_col:
+                    if st.session_state.get("pending_redacted_bytes"):
+                        count = st.session_state.get("pending_redacted_count", 0)
+                        sent_flag = st.session_state.get("pending_sent_to_ai", False)
+                        badge_text = (
+                            f"✅ {count} PII region(s) masked — verified by AI"
+                            if sent_flag
+                            else f"🔒 {count} PII region(s) masked locally — NOT sent yet"
+                        )
+                        st.markdown(f'<span class="pdpa-badge">{badge_text}</span>', unsafe_allow_html=True)
+                        st.image(
+                            st.session_state["pending_redacted_bytes"],
+                            caption=f"PDPA-Safe Preview: {st.session_state.get('pending_redacted_source', '')}",
+                            use_container_width=True,
+                        )
+
+                        # Step 2: Explicit citizen confirmation before cloud Vision call
+                        if not sent_flag:
+                            if st.button(
+                                "2. Confirm & Send Redacted Copy to Gemini Vision",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                with st.status("Verifying redacted copy with Gemini Vision...", expanded=True) as v_status:
+                                    try:
+                                        verification = verify_redacted_document(
+                                            redacted_image_bytes=st.session_state["pending_redacted_bytes"],
+                                            required_documents_list=required_docs,
+                                            service_name=service_name,
+                                            user_language=output_lang,
+                                        )
+                                        st.session_state["verified_docs"].append(verification)
+                                        new_fields = verification.get("extracted_fields") or {}
+                                        for fk, fv in new_fields.items():
+                                            if isinstance(fv, str) and fv.strip():
+                                                st.session_state["extracted_fields"][fk] = fv.strip()
+                                        st.session_state["pending_sent_to_ai"] = True
+                                        if verification.get("is_valid"):
+                                            _auto_tick_matching_doc(
+                                                verification.get("document_type", ""),
+                                                required_docs,
+                                            )
+                                        v_status.update(label="Verification complete!", state="complete", expanded=False)
+                                        st.rerun()
+                                    except Exception as exc:
+                                        v_status.update(label="Verification failed", state="error", expanded=True)
+                                        st.error(f"Document verification failed: {exc}")
+
+                with res_col:
+                    if st.session_state["verified_docs"]:
+                        st.markdown('<div class="micro-label">Verification Results</div>', unsafe_allow_html=True)
+                        for idx, v in enumerate(st.session_state["verified_docs"], start=1):
+                            if v.get("is_valid"):
+                                st.success(f"**{idx}. {v.get('document_type', 'Document')} — PASS**\n\n{v.get('summary', '')}")
+                            else:
+                                warnings = v.get("missing_items_or_warnings") or []
+                                warn_list = "\n".join(f"- {w}" for w in warnings)
+                                st.warning(
+                                    f"**{idx}. {v.get('document_type', 'Document')} — ACTION NEEDED**\n\n"
+                                    f"{v.get('summary', '')}\n\n{warn_list}"
+                                )
+                    elif st.session_state.get("pending_redacted_bytes"):
+                        st.info(
+                            "Inspect the black boxes on the left to make sure your NIC and phone number are hidden, "
+                            "then click **2. Confirm & Send Redacted Copy to Gemini Vision**."
+                        )
+
+        # TAB 3: Adaptive Output (Official .gov.lk Flat PDF Stamping or Paper-Only Counter Guide)
+        if form_type == "online_pdf" and len(tabs) >= 3:
+            with tabs[2]:
+                template_id = case_data.get("form_template_id", "generic")
+                svc_lower = service_name.lower()
+                if template_id == "generic" and any(k in svc_lower for k in ("nic", "identity card", "හැඳුනුම්පත", "அடையாள")):
+                    template_id = "nic_drp_1_7_8"
+
+                official_form_path = get_official_form_path(template_id)
+                ext = st.session_state.get("extracted_fields", {})
+                default_nic = (st.session_state["local_pii_ram"]["nics"] or [""])[0]
+                default_phone = (st.session_state["local_pii_ram"]["phones"] or [""])[0]
+
+                if template_id == "nic_drp_1_7_8" and official_form_path:
+                    meta = FORM_TEMPLATES["nic_drp_1_7_8"]
+                    st.markdown(
+                        f'<span class="pdpa-badge">📄 Official Backend Form Loaded: {meta["title"]}</span>',
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(
+                        "Fields extracted locally (NIC/Phone) and via Gemini from your redacted supporting documents "
+                        "are pre-filled below. Review or edit anything before stamping onto the official flat PDF."
+                    )
+
+                    with st.expander("👀 Preview Official Blank Form (Page 1)"):
+                        blank_preview = render_upload_to_jpeg_bytes(
+                            official_form_path.read_bytes(),
+                            filename=official_form_path.name,
+                            page_index=0,
+                        )
+                        st.image(blank_preview, caption=meta["title"], use_container_width=True)
+
+                    sex_opts = ["", "Male", "Female"]
+                    civil_opts = ["", "Single", "Married", "Widowed", "Divorced"]
+                    reason_opts = [
+                        "New NIC (First-Time Application)",
+                        "Duplicate — Lost Identity Card",
+                        "Amended — Make Changes to Identity Card",
+                        "Renewal — Renew Validity Period",
+                        "Duplicate — Damaged / Defaced / Illegible",
+                    ]
+
+                    default_sex = ext.get("sex", "") if ext.get("sex", "") in sex_opts else ""
+                    default_civil = ext.get("civil_status", "") if ext.get("civil_status", "") in civil_opts else ""
+                    q_lower = st.session_state.get("user_query", "").lower()
+                    default_reason_idx = 1 if any(w in q_lower for w in ("lost", "නැති", "duplicate", "missing")) else 0
+
+                    with st.form("nic_drp_official_form"):
+                        st.markdown("**Official Header (Page 1)**")
+                        h1, h2, h3 = st.columns(3)
+                        with h1:
+                            district = st.text_input("District", value=ext.get("district", ""))
+                        with h2:
+                            ds_div = st.text_input("D.S. Division", value=ext.get("ds_division", ""))
+                        with h3:
+                            gn_div = st.text_input("G.N. Number & Division", value=ext.get("gn_division", ""))
+
+                        st.markdown("**Name in Full — English Block Letters (Page 1, Box 2)**")
+                        n1, n2, n3 = st.columns(3)
+                        with n1:
+                            family_name = st.text_input("Family Name", value=ext.get("family_name", ""))
+                        with n2:
+                            given_name = st.text_input("Given Name(s)", value=ext.get("given_name", ""))
+                        with n3:
+                            surname = st.text_input("Surname", value=ext.get("surname", ""))
+
+                        st.markdown("**Personal & Birth Details (Page 2, Boxes 4–7)**")
+                        p1, p2, p3 = st.columns(3)
+                        with p1:
+                            sex = st.selectbox("Sex", sex_opts, index=sex_opts.index(default_sex))
+                        with p2:
+                            civil_status = st.selectbox("Civil Status", civil_opts, index=civil_opts.index(default_civil))
+                        with p3:
+                            occupation = st.text_input("Occupation", value=ext.get("occupation", ""))
+
+                        b1, b2 = st.columns(2)
+                        with b1:
+                            dob_yyyymmdd = st.text_input("Date of Birth (YYYYMMDD)", value=ext.get("dob_yyyymmdd", ""), placeholder="e.g. 20020514")
+                            place_of_birth = st.text_input("Place of Birth", value=ext.get("place_of_birth", ""))
+                        with b2:
+                            birth_cert_no = st.text_input("Birth Certificate No", value=ext.get("birth_cert_no", ""))
+                            birth_district = st.text_input("Birth District", value=ext.get("birth_district", "") or ext.get("district", ""))
+                        birth_division = st.text_input("Birth Registration Division", value=ext.get("birth_division", ""))
+
+                        st.markdown("**Permanent & Postal Address (Page 2, Box 8)**")
+                        a1, a2 = st.columns(2)
+                        with a1:
+                            house_no = st.text_input("House Name / Number", value=ext.get("house_no", ""))
+                            city = st.text_input("Village / City", value=ext.get("city", ""))
+                        with a2:
+                            street = st.text_input("Road / Street / Lane", value=ext.get("street", ""))
+                            postal_code = st.text_input("Postal Code", value=ext.get("postal_code", ""))
+                        same_postal = st.checkbox("Postal address is the same as permanent address", value=True)
+
+                        st.markdown("**Application Type & Contact Details (Page 3, Boxes 10–11)**")
+                        nic_reason = st.selectbox("Application Type", reason_opts, index=default_reason_idx)
+                        c1, c2, c3 = st.columns(3)
+                        with c1:
+                            nic_val = st.text_input("Previous / Lost NIC (if any)", value=default_nic)
+                        with c2:
+                            phone_val = st.text_input("Mobile Phone (10 digits)", value=default_phone)
+                        with c3:
+                            email_val = st.text_input("E-mail", value=ext.get("email", ""))
+
+                        submitted_nic = st.form_submit_button(
+                            "📄 Stamp Official DRP Form B (Flat Print-Ready PDF)",
+                            type="primary",
+                            use_container_width=True,
+                        )
+
+                    if submitted_nic:
+                        nic_details = {
+                            "district": district,
+                            "ds_division": ds_div,
+                            "gn_division": gn_div,
+                            "family_name": family_name,
+                            "given_name": given_name,
+                            "surname": surname,
+                            "sex": sex,
+                            "civil_status": civil_status,
+                            "occupation": occupation,
+                            "dob_yyyymmdd": dob_yyyymmdd,
+                            "birth_cert_no": birth_cert_no,
+                            "place_of_birth": place_of_birth,
+                            "birth_division": birth_division,
+                            "birth_district": birth_district,
+                            "house_no": house_no,
+                            "street": street,
+                            "city": city,
+                            "postal_code": postal_code,
+                            "same_postal": same_postal,
+                            "nic_reason": nic_reason,
+                            "nic": nic_val,
+                            "phone": phone_val,
+                            "email": email_val,
+                        }
+                        st.session_state["generated_pdf_bytes"] = fill_nic_drp_form_pdf(nic_details)
+                        st.session_state["generated_pdf_name"] = "DRP_Form_B_NIC_Application_Filled.pdf"
+
+                    if st.session_state.get("generated_pdf_bytes"):
+                        st.success("Official DRP Form B stamped as a flat, non-editable print-ready PDF!")
+                        with st.expander("👀 Preview Your Filled Official Form (Page 1 & Page 2)", expanded=True):
+                            p_col1, p_col2 = st.columns(2)
+                            with p_col1:
+                                st.image(
+                                    render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "filled.pdf", page_index=0),
+                                    caption="Page 1 (Filled)",
+                                    use_container_width=True,
+                                )
+                            with p_col2:
+                                st.image(
+                                    render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "filled.pdf", page_index=1),
+                                    caption="Page 2 (Filled)",
+                                    use_container_width=True,
+                                )
+                        st.download_button(
+                            label="⬇️ Download Official Filled DRP Form B (Flat PDF)",
+                            data=st.session_state["generated_pdf_bytes"],
+                            file_name=st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf"),
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
+                else:
+                    st.caption(
+                        "Official `.gov.lk` PDF template for this specific service isn't mapped in `official_forms/` yet — "
+                        "you can still generate a clean print-ready preparation summary below."
+                    )
+                    default_full_name = " ".join(
+                        p for p in [ext.get("family_name", ""), ext.get("given_name", ""), ext.get("surname", "")] if p
+                    )
+                    default_addr = ", ".join(
+                        p for p in [ext.get("house_no", ""), ext.get("street", ""), ext.get("city", "")] if p
+                    )
+
+                    with st.form("pdf_details_form"):
+                        full_name = st.text_input("Full Name", value=default_full_name)
+                        col_a, col_b = st.columns(2)
+                        with col_a:
+                            nic_val = st.text_input("NIC Number", value=default_nic)
+                            gn_div = st.text_input("Grama Niladhari Division", value=ext.get("gn_division", ""))
+                        with col_b:
+                            phone_val = st.text_input("Phone Number", value=default_phone)
+                            ds_div = st.text_input("Divisional Secretariat", value=ext.get("ds_division", ""))
+                        address = st.text_input("Residential Address", value=default_addr)
+                        purpose = st.text_area("Purpose / Request Details", value=f"Application for {service_name}", height=76)
+                        submitted = st.form_submit_button("📄 Prepare Print-Ready PDF", type="primary", use_container_width=True)
+
+                    if submitted:
+                        citizen_details = {
+                            "full_name": full_name,
+                            "nic": nic_val,
+                            "phone": phone_val,
+                            "address": address,
+                            "gn_division": gn_div,
+                            "ds_division": ds_div,
+                            "purpose": purpose,
+                        }
+                        st.session_state["generated_pdf_bytes"] = generate_application_pdf(
+                            service_name=service_name,
+                            citizen_details=citizen_details,
+                            verified_docs=st.session_state["verified_docs"],
+                            case_data=case_data,
+                        )
+                        st.session_state["generated_pdf_name"] = f"sahanagov_{service_name.lower().replace(' ', '_')}.pdf"
+
+                    if st.session_state.get("generated_pdf_bytes"):
+                        st.download_button(
+                            label="⬇️ Download Print-Ready Application PDF",
+                            data=st.session_state["generated_pdf_bytes"],
+                            file_name=st.session_state.get("generated_pdf_name", "sahanagov_application.pdf"),
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
+
+        elif form_type == "paper_only" and len(tabs) >= 3:
+            with tabs[2]:
+                st.caption(
+                    "At the counter? Upload a photo or PDF of the blank physical form (no personal info) "
+                    "to get a numbered box-by-box cheat sheet."
+                )
+
+                blank_form = st.file_uploader(
+                    "Upload blank paper form (JPG, PNG, or PDF)",
+                    type=["jpg", "jpeg", "png", "pdf"],
+                    key="blank_form_uploader",
+                )
+                form_page_idx = 0
+                if blank_form is not None:
+                    raw_form_bytes = blank_form.getvalue()
+                    form_pages = get_upload_page_count(raw_form_bytes, filename=blank_form.name)
+                    if form_pages > 1:
+                        selected_form_page = st.number_input(
+                            f"Select blank form PDF page (1 – {form_pages})",
+                            min_value=1,
+                            max_value=form_pages,
+                            value=1,
+                            step=1,
+                            key="blank_form_pdf_page",
+                        )
+                        form_page_idx = int(selected_form_page) - 1
+
+                    if st.button("📸 Decode Blank Form Boxes", type="primary", use_container_width=True):
+                        with st.status("Decoding blank paper form...", expanded=True) as f_status:
+                            try:
+                                form_img_bytes = render_upload_to_jpeg_bytes(
+                                    raw_form_bytes,
+                                    filename=blank_form.name,
+                                    page_index=form_page_idx,
+                                )
+                                guide = generate_paper_form_guide(
+                                    blank_form_image_bytes=form_img_bytes,
+                                    user_language=output_lang,
+                                    service_name=service_name,
+                                )
+                                st.session_state["paper_form_guide"] = guide
+                                f_status.update(label="Form cheat sheet ready!", state="complete", expanded=False)
+                            except Exception as exc:
+                                f_status.update(label="Could not decode form", state="error", expanded=True)
+                                st.error(f"Could not generate form guide: {exc}")
+
+                guide_data = st.session_state.get("paper_form_guide")
+                if guide_data:
+                    st.success(f"**Form Guide: {guide_data.get('form_title', 'Paper Form')}**")
+                    for step in guide_data.get("steps", []):
+                        tag = "🚫 LEAVE BLANK (Office Use)" if step.get("leave_blank") else "✏️ Write Here"
+                        st.markdown(
+                            f"**Box {step.get('box_number', '')} — {step.get('field_label', '')}** · {tag}  \n"
+                            f"{step.get('what_to_write', '')}"
+                        )
+                    office_boxes = guide_data.get("office_use_boxes") or []
+                    if office_boxes:
+                        st.info("**Do NOT fill (For Office Use Only):** " + ", ".join(office_boxes))
+                    tips = guide_data.get("tips") or []
+                    if tips:
+                        st.markdown("**Counter Tips:**")
+                        for tip in tips:
+                            st.write(f"• {tip}")
+
+    # Compact Save & Privacy Footer
+    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+    save_col, clear_col = st.columns(2)
+    with save_col:
+        if st.button("💾 Save Progress to This Device", use_container_width=True):
+            payload = {
+                "user_query": st.session_state.get("user_query", ""),
+                "case_data": case_data,
+                "verified_docs": st.session_state.get("verified_docs", []),
+                "checked_docs": st.session_state.get("checked_docs", {}),
+                "preferred_language": st.session_state.get("preferred_language", "Auto"),
+            }
+            local_storage.setItem(LOCAL_STORAGE_KEY, json.dumps(payload))
+            st.success("Progress & checklist saved strictly in your browser (0 server storage).")
+    with clear_col:
+        if st.button("🗑️ Clear Session & Delete Data", use_container_width=True, key="footer_clear"):
+            _clear_all_session_data(local_storage)
+            st.rerun()

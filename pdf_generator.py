@@ -1,0 +1,404 @@
+"""
+SahanaGov — Module 5: Official `.gov.lk` Flat PDF Form Stamping & Packet Builder
+1. Stamps citizen-verified details onto real official `.gov.lk` PDF forms stored
+   in `official_forms/` (currently DRP Form "B" / DRP 1,7,8 for NIC applications)
+   using ReportLab + pypdf, producing a FLAT, non-editable, print-ready PDF.
+2. Falls back to a clean print-ready summary packet for services whose official
+   PDF template has not been added to `official_forms/` yet.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
+from reportlab.platypus import (
+    HRFlowable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+OFFICIAL_FORMS_DIR = Path(__file__).resolve().parent / "official_forms"
+
+FORM_TEMPLATES: dict[str, dict[str, str]] = {
+    "nic_drp_1_7_8": {
+        "filename": "nic_application_drp_1_7_8.pdf",
+        "title": 'DRP Form "B" — Application for a National Identity Card (DRP 1,7,8)',
+        "source": "https://drp.gov.lk/en/assets/formats/application.pdf",
+    },
+}
+
+
+def get_official_form_path(template_id: str) -> Path | None:
+    """Return path to the official backend PDF template if installed."""
+    meta = FORM_TEMPLATES.get(template_id)
+    if not meta:
+        return None
+    path = OFFICIAL_FORMS_DIR / meta["filename"]
+    return path if path.exists() else None
+
+
+def _draw_boxed_text(
+    c: canvas.Canvas,
+    text: str,
+    start_x: float,
+    y: float,
+    cell_width: float = 17.0,
+    max_cells: int = 21,
+    font_size: float = 10.5,
+) -> None:
+    """Stamp uppercase characters cleanly one character per grid box."""
+    clean = " ".join(str(text or "").strip().upper().split())
+    if not clean:
+        return
+    c.setFont("Helvetica-Bold", font_size)
+    c.setFillColor(colors.HexColor("#0F172A"))
+    for idx, ch in enumerate(clean[:max_cells]):
+        cx = start_x + idx * cell_width + (cell_width / 2.0)
+        c.drawCentredString(cx, y, ch)
+
+
+def _draw_boxed_multiline(
+    c: canvas.Canvas,
+    text: str,
+    start_x: float,
+    row_ys: list[float],
+    cell_width: float = 17.0,
+    max_cells: int = 22,
+    font_size: float = 10.5,
+) -> None:
+    """Stamp longer text across multiple stacked character-grid rows."""
+    clean = " ".join(str(text or "").strip().upper().split())
+    if not clean:
+        return
+    for row_idx, y in enumerate(row_ys):
+        chunk = clean[row_idx * max_cells : (row_idx + 1) * max_cells]
+        if not chunk:
+            break
+        _draw_boxed_text(
+            c,
+            chunk,
+            start_x=start_x,
+            y=y,
+            cell_width=cell_width,
+            max_cells=max_cells,
+            font_size=font_size,
+        )
+
+
+def _draw_check(c: canvas.Canvas, x: float, y: float) -> None:
+    """Stamp a clear X mark inside a checkbox."""
+    c.setFont("Helvetica-Bold", 12)
+    c.setFillColor(colors.HexColor("#0F172A"))
+    c.drawCentredString(x, y, "X")
+
+
+def fill_nic_drp_form_pdf(details: dict[str, Any]) -> bytes:
+    """
+    Stamp confirmed applicant details onto the official DRP Form "B" (DRP 1,7,8)
+    PDF stored in `official_forms/nic_application_drp_1_7_8.pdf` and return
+    a FLAT, non-editable, print-ready PDF byte stream.
+    """
+    template_path = get_official_form_path("nic_drp_1_7_8")
+    if not template_path:
+        raise FileNotFoundError(
+            "Official DRP Form B template not found in official_forms/nic_application_drp_1_7_8.pdf"
+        )
+
+    reader = PdfReader(str(template_path))
+    writer = PdfWriter()
+
+    # Build transparent ReportLab overlays for Pages 1, 2, and 3
+    overlay_buf = io.BytesIO()
+    page_w = float(reader.pages[0].mediabox.width)
+    page_h = float(reader.pages[0].mediabox.height)
+    c = canvas.Canvas(overlay_buf, pagesize=(page_w, page_h))
+
+    # ---------------- PAGE 1 ----------------
+    c.setFont("Helvetica-Bold", 9.5)
+    c.setFillColor(colors.HexColor("#0F172A"))
+    district = str(details.get("district", "")).strip().upper()
+    ds_div = str(details.get("ds_division", "")).strip().upper()
+    gn_div = str(details.get("gn_division", "")).strip().upper()
+
+    if district:
+        c.drawString(52, 594, district[:22])
+    if ds_div:
+        c.drawString(190, 594, ds_div[:22])
+    if gn_div:
+        c.drawString(332, 594, gn_div[:24])
+
+    # Box 2 — Name in Full (English Block Letters, 22 cells, x=200..574, 17pt/cell)
+    _draw_boxed_multiline(
+        c,
+        details.get("family_name", ""),
+        start_x=200.0,
+        row_ys=[269.0, 252.0, 235.0],
+        cell_width=17.0,
+        max_cells=22,
+    )
+    _draw_boxed_multiline(
+        c,
+        details.get("given_name", ""),
+        start_x=200.0,
+        row_ys=[216.0, 199.0],
+        cell_width=17.0,
+        max_cells=22,
+    )
+    _draw_boxed_text(
+        c,
+        details.get("surname", ""),
+        start_x=200.0,
+        y=179.0,
+        cell_width=17.0,
+        max_cells=22,
+    )
+    c.showPage()
+
+    # ---------------- PAGE 2 ----------------
+    sex = str(details.get("sex", "")).strip().lower()
+    if sex == "female":
+        _draw_check(c, 249.5, 804.0)
+    elif sex == "male":
+        _draw_check(c, 363.5, 804.0)
+
+    civil = str(details.get("civil_status", "")).strip().lower()
+    if civil == "married":
+        _draw_check(c, 242.5, 770.0)
+    elif civil == "single":
+        _draw_check(c, 356.5, 770.0)
+    elif civil == "widowed":
+        _draw_check(c, 436.5, 770.0)
+    elif civil == "divorced":
+        _draw_check(c, 549.5, 770.0)
+
+    # Field 6 — Profession / Occupation
+    occ = str(details.get("occupation", "")).strip().upper()
+    if occ:
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(214, 731, occ[:48])
+
+    # Field 7.1 — Date of Birth (YYYYMMDD, 8 cells, x=60..196)
+    dob_digits = "".join(ch for ch in str(details.get("dob_yyyymmdd", "")) if ch.isdigit())
+    _draw_boxed_text(c, dob_digits, start_x=60.0, y=662.0, cell_width=17.0, max_cells=8)
+
+    # Field 7.2 — Birth Certificate No (19 cells, x=248..571)
+    _draw_boxed_text(
+        c,
+        details.get("birth_cert_no", ""),
+        start_x=248.0,
+        y=662.0,
+        cell_width=17.0,
+        max_cells=19,
+    )
+
+    # Field 7.3, 7.4, 7.5 — Place of Birth, Division, District (21 cells, x=213..570)
+    _draw_boxed_text(c, details.get("place_of_birth", ""), start_x=213.0, y=635.0, cell_width=17.0, max_cells=21)
+    _draw_boxed_text(c, details.get("birth_division", ""), start_x=213.0, y=606.0, cell_width=17.0, max_cells=21)
+    _draw_boxed_text(c, details.get("birth_district", ""), start_x=213.0, y=577.0, cell_width=17.0, max_cells=21)
+
+    # Field 8.1 — Permanent Address (21 cells, x=213..570)
+    house_no = details.get("house_no", "")
+    street = details.get("street", "")
+    city = details.get("city", "")
+    postal_code = details.get("postal_code", "")
+
+    _draw_boxed_text(c, house_no, start_x=213.0, y=385.0, cell_width=17.0, max_cells=21)
+    _draw_boxed_text(c, street, start_x=213.0, y=294.0, cell_width=17.0, max_cells=21)
+    _draw_boxed_text(c, city, start_x=213.0, y=252.0, cell_width=17.0, max_cells=21)
+    _draw_boxed_text(c, postal_code, start_x=213.0, y=231.0, cell_width=17.0, max_cells=21)
+
+    # Field 8.2 — Postal Address (mirrors Permanent Address if same_postal=True)
+    if details.get("same_postal", True):
+        _draw_boxed_text(c, house_no, start_x=213.0, y=183.0, cell_width=17.0, max_cells=21)
+        _draw_boxed_text(c, street, start_x=213.0, y=93.0, cell_width=17.0, max_cells=21)
+        _draw_boxed_text(c, city, start_x=213.0, y=51.0, cell_width=17.0, max_cells=21)
+        _draw_boxed_text(c, postal_code, start_x=213.0, y=30.0, cell_width=17.0, max_cells=21)
+    c.showPage()
+
+    # ---------------- PAGE 3 ----------------
+    app_reason = str(details.get("nic_reason", "")).strip().lower()
+    if "lost" in app_reason:
+        _draw_check(c, 278.5, 658.0)
+    elif "amend" in app_reason or "change" in app_reason:
+        _draw_check(c, 553.5, 658.0)
+    elif "renew" in app_reason:
+        _draw_check(c, 278.5, 616.0)
+    elif "damage" in app_reason:
+        _draw_check(c, 553.5, 616.0)
+
+    # Field 10.5 — Lost or last obtained NIC number (12 cells, x=364..568)
+    old_nic = str(details.get("nic", "")).strip().upper()
+    if old_nic and "new" not in app_reason:
+        _draw_boxed_text(c, old_nic, start_x=364.0, y=577.0, cell_width=17.0, max_cells=12)
+
+    # Field 11.1 — Mobile Telephone No (10 cells, x=365..535)
+    phone_digits = "".join(ch for ch in str(details.get("phone", "")) if ch.isdigit())
+    if phone_digits.startswith("94") and len(phone_digits) == 11:
+        phone_digits = "0" + phone_digits[2:]
+    _draw_boxed_text(c, phone_digits, start_x=365.0, y=368.0, cell_width=17.0, max_cells=10)
+
+    # Field 11.2 — Email
+    email = str(details.get("email", "")).strip()
+    if email:
+        c.setFont("Helvetica", 10)
+        c.drawString(128, 332, email[:58])
+    c.showPage()
+
+    c.save()
+    overlay_buf.seek(0)
+    overlay_reader = PdfReader(overlay_buf)
+
+    # Merge overlays onto the official template pages using pypdf 7+ clone_from API (flat, non-editable output)
+    writer = PdfWriter(clone_from=str(template_path))
+    for idx in range(min(len(writer.pages), len(overlay_reader.pages))):
+        writer.pages[idx].merge_page(overlay_reader.pages[idx])
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue()
+
+
+def _safe(value: Any, fallback: str = "Not provided") -> str:
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return fallback
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def generate_application_pdf(
+    service_name: str,
+    citizen_details: dict[str, Any],
+    verified_docs: list[dict[str, Any]],
+    case_data: dict[str, Any] | None = None,
+) -> bytes:
+    """
+    Fallback print-ready A4 application summary PDF for services whose official
+    .gov.lk PDF template has not yet been mapped in `official_forms/`.
+    """
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
+        title=f"SahanaGov Application Summary - {service_name}",
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "GovTitle",
+        parent=styles["Heading1"],
+        fontSize=15,
+        leading=19,
+        textColor=colors.HexColor("#0F2C59"),
+        spaceAfter=4,
+    )
+    subtitle_style = ParagraphStyle(
+        "GovSubtitle",
+        parent=styles["Normal"],
+        fontSize=9.5,
+        leading=13,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=8,
+    )
+    section_style = ParagraphStyle(
+        "SectionHeader",
+        parent=styles["Heading2"],
+        fontSize=11.5,
+        leading=15,
+        textColor=colors.HexColor("#0F2C59"),
+        spaceBefore=10,
+        spaceAfter=5,
+    )
+    body_style = ParagraphStyle(
+        "BodyTextClean",
+        parent=styles["Normal"],
+        fontSize=9.5,
+        leading=13.5,
+        textColor=colors.HexColor("#1E293B"),
+    )
+    footer_style = ParagraphStyle(
+        "FooterStyle",
+        parent=styles["Normal"],
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#64748B"),
+    )
+
+    story: list[Any] = []
+    story.append(Paragraph("DEMOCRATIC SOCIALIST REPUBLIC OF SRI LANKA", subtitle_style))
+    story.append(Paragraph(f"Citizen Application Packet: {_safe(service_name, 'Government Service')}", title_style))
+    story.append(
+        Paragraph(
+            f"Prepared via SahanaGov | Date: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            subtitle_style,
+        )
+    )
+    story.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#0F2C59")))
+    story.append(Spacer(1, 6))
+
+    story.append(Paragraph("1. Applicant Details", section_style))
+    applicant_rows = [
+        ["Full Name", _safe(citizen_details.get("full_name"))],
+        ["National Identity Card (NIC)", _safe(citizen_details.get("nic"))],
+        ["Contact Phone", _safe(citizen_details.get("phone"))],
+        ["Residential Address", _safe(citizen_details.get("address"))],
+        ["Grama Niladhari (GN) Division", _safe(citizen_details.get("gn_division"))],
+        ["Divisional Secretariat (DS)", _safe(citizen_details.get("ds_division"))],
+        ["Purpose / Request Details", _safe(citizen_details.get("purpose"))],
+    ]
+    applicant_table = Table(applicant_rows, colWidths=[58 * mm, 116 * mm])
+    applicant_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
+                ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#0F2C59")),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(applicant_table)
+
+    if case_data:
+        office_sequence = case_data.get("office_sequence") or []
+        if office_sequence:
+            story.append(Paragraph("2. Recommended Office Sequence", section_style))
+            for idx, step in enumerate(office_sequence, start=1):
+                story.append(Paragraph(f"{idx}. {_safe(step)}", body_style))
+                story.append(Spacer(1, 2))
+
+    story.append(Spacer(1, 14))
+    story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#CBD5E1")))
+    story.append(Spacer(1, 4))
+    story.append(
+        Paragraph(
+            "Privacy & Disclaimer: Generated locally in RAM with Zero-Retention (PDPA 2027 aligned). "
+            "Bring original unredacted documents to the Grama Niladhari / Divisional Secretariat for official verification.",
+            footer_style,
+        )
+    )
+
+    doc.build(story)
+    return buffer.getvalue()
