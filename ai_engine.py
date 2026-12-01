@@ -265,6 +265,7 @@ CRITICAL GROUNDING & HONESTY RULES:
    - For Boundary Wall rules with no form needed, set intent="law_only" and form_type="none".
    - For Income Certificate or counter-only GN/DS forms, set intent="docs_only" (or "both") and form_type="paper_only".
    - For Jackfruit/Kos tree felling permit or services with downloadable forms (NIC, Business Registration, Timber Transport), set intent="both" (or "docs_only") and form_type="online_pdf".
+   - Set `form_template_id` to `"nic_drp_1_7_8"` for NIC applications, `"timber_cutting_permit"` for Jack/Kos, Breadfruit, Female Palmyra, or Coconut tree felling permits, and `"generic"` for all other services.
 3. If the request is a general Sri Lankan government issue NOT covered by the attached PDFs:
    - Set `is_grounded_in_official_pdfs` = false.
    - NEVER fabricate Act numbers, section numbers, or fines. Set `law_citation` to "Not in loaded official PDFs — general guidance only; verify with the relevant Sri Lankan authority."
@@ -288,7 +289,7 @@ CRITICAL GROUNDING & HONESTY RULES:
             ),
             "form_template_id": types.Schema(
                 type=types.Type.STRING,
-                enum=["nic_drp_1_7_8", "generic"],
+                enum=["nic_drp_1_7_8", "timber_cutting_permit", "generic"],
             ),
             "service_name": types.Schema(type=types.Type.STRING),
             "law_summary": types.Schema(type=types.Type.STRING),

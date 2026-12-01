@@ -37,6 +37,11 @@ FORM_TEMPLATES: dict[str, dict[str, str]] = {
         "title": 'DRP Form "B" — Application for a National Identity Card (DRP 1,7,8)',
         "source": "https://drp.gov.lk/en/assets/formats/application.pdf",
     },
+    "timber_cutting_permit": {
+        "filename": "Timber_cutting_Permit.pdf",
+        "title": "KTN/ADM/FORM-11 — Application to Fell Jack / Breadfruit / Palmyra / Coconut Trees",
+        "source": "Divisional Secretariat (Felling of Trees Control Act, Amendment No. 01 of 2000)",
+    },
 }
 
 
@@ -264,6 +269,123 @@ def fill_nic_drp_form_pdf(details: dict[str, Any]) -> bytes:
     writer = PdfWriter(clone_from=str(template_path))
     for idx in range(min(len(writer.pages), len(overlay_reader.pages))):
         writer.pages[idx].merge_page(overlay_reader.pages[idx])
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    return out_buf.getvalue()
+
+
+_TIMBER_REASON_COORDS: dict[str, tuple[float, float]] = {
+    "public_development": (236.0, 444.0),
+    "hazardous": (417.0, 444.0),
+    "house_construction": (249.0, 432.0),
+    "court_order": (540.0, 432.0),
+    "naturally_dead": (272.0, 420.0),
+    "non_yielding": (417.0, 420.0),
+    "ceb_directive": (338.0, 408.0),
+}
+
+
+def fill_timber_cutting_permit_pdf(details: dict[str, Any]) -> bytes:
+    """
+    Stamp citizen-verified details onto Page 1 of the official KTN/ADM/FORM-11
+    Timber Cutting Permit PDF stored in `official_forms/Timber_cutting_Permit.pdf`.
+    Pages 2 & 3 (GN Report / Timber Committee) are preserved untouched for officials.
+    """
+    template_path = get_official_form_path("timber_cutting_permit")
+    if not template_path:
+        raise FileNotFoundError(
+            "Official Timber Cutting Permit template not found in official_forms/Timber_cutting_Permit.pdf"
+        )
+
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf, pagesize=(612.0, 1008.0))
+    text_color = colors.HexColor("#0F172A")
+
+    def draw_text(x: float, y: float, val: Any, max_len: int = 62, size: float = 9.5) -> None:
+        s = " ".join(str(val or "").strip().split())
+        if not s:
+            return
+        c.setFont("Helvetica", size)
+        c.setFillColor(text_color)
+        c.drawString(x, y, s[:max_len])
+
+    # Fields 1–7: Applicant & Land Identification
+    draw_text(175.0, 900.0, details.get("applicant_name"), max_len=58)
+    draw_text(175.0, 875.0, details.get("applicant_address"), max_len=62)
+    draw_text(175.0, 850.0, details.get("phone"), max_len=24)
+    draw_text(175.0, 825.0, details.get("gn_division"), max_len=52)
+    draw_text(180.0, 800.0, details.get("deed_no_date"), max_len=52)
+    draw_text(175.0, 774.0, details.get("ownership_type"), max_len=48)
+    draw_text(175.0, 746.0, details.get("land_name"), max_len=52)
+
+    # Field 8: Extent of land (Acres / Roods / Perches)
+    draw_text(222.0, 719.0, details.get("extent_acres"), max_len=8)
+    draw_text(305.0, 719.0, details.get("extent_roods"), max_len=8)
+    draw_text(415.0, 719.0, details.get("extent_perches"), max_len=8)
+
+    # Field 9: Survey Plan No & Date + Lot No
+    draw_text(175.0, 694.0, details.get("plan_no_date"), max_len=22)
+    draw_text(378.0, 694.0, details.get("lot_no"), max_len=16)
+
+    # Field 10: Boundaries (North, South, East, West)
+    draw_text(122.0, 669.0, details.get("boundary_north"), max_len=24)
+    draw_text(320.0, 669.0, details.get("boundary_south"), max_len=24)
+    draw_text(122.0, 644.0, details.get("boundary_east"), max_len=24)
+    draw_text(320.0, 644.0, details.get("boundary_west"), max_len=24)
+
+    # Field 11: Existing trees on land (Jack, Breadfruit, Coconut, Female Palmyra)
+    draw_text(105.0, 593.0, details.get("existing_jack"), max_len=6)
+    draw_text(195.0, 593.0, details.get("existing_breadfruit"), max_len=6)
+    draw_text(300.0, 593.0, details.get("existing_coconut"), max_len=6)
+    draw_text(440.0, 593.0, details.get("existing_palmyra"), max_len=6)
+
+    # Field 12: Number of trees requested to fell
+    draw_text(222.0, 568.0, details.get("trees_to_fell_count"), max_len=10)
+
+    # Field 13: Tree Details Table (up to 2 rows)
+    row_ys = [512.0, 501.0]
+    trees = details.get("tree_rows") or []
+    for idx, row in enumerate(trees[:2]):
+        ry = row_ys[idx]
+        draw_text(65.0, ry, row.get("no", str(idx + 1)), max_len=4, size=8.5)
+        draw_text(115.0, ry, row.get("species", ""), max_len=16, size=8.5)
+        draw_text(215.0, ry, row.get("height_ft", ""), max_len=10, size=8.5)
+        draw_text(295.0, ry, row.get("girth_ft", ""), max_len=14, size=8.5)
+        draw_text(415.0, ry, row.get("yield_status", ""), max_len=20, size=8.5)
+
+    # Field 14: Reason for felling checkboxes
+    reasons = details.get("felling_reasons") or []
+    for key in reasons:
+        coords = _TIMBER_REASON_COORDS.get(key)
+        if coords:
+            _draw_check(c, coords[0], coords[1])
+
+    # Fields 15, 15.1, 16: Prior felling & replanting
+    draw_text(390.0, 383.0, details.get("previously_felled"), max_len=16)
+    draw_text(175.0, 358.0, details.get("previously_felled_count"), max_len=14)
+    draw_text(390.0, 333.0, details.get("replanted_count"), max_len=16)
+
+    # Field 17: Directions from DS Office to Land (multi-line inside box)
+    directions = " ".join(str(details.get("directions") or "").strip().split())
+    if directions:
+        line_len = 82
+        for line_idx in range(5):
+            chunk = directions[line_idx * line_len : (line_idx + 1) * line_len].strip()
+            if not chunk:
+                break
+            draw_text(58.0, 264.0 - line_idx * 16.0, chunk, max_len=line_len, size=9.0)
+
+    # Date at bottom left (signature left blank for wet-ink signing)
+    draw_text(70.0, 93.0, details.get("application_date") or datetime.now().strftime("%Y-%m-%d"), max_len=18)
+
+    c.showPage()
+    c.save()
+    overlay_buf.seek(0)
+    overlay_reader = PdfReader(overlay_buf)
+
+    writer = PdfWriter(clone_from=str(template_path))
+    writer.pages[0].merge_page(overlay_reader.pages[0])
 
     out_buf = io.BytesIO()
     writer.write(out_buf)

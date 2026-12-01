@@ -21,6 +21,7 @@ from ai_engine import (
 from pdf_generator import (
     FORM_TEMPLATES,
     fill_nic_drp_form_pdf,
+    fill_timber_cutting_permit_pdf,
     generate_application_pdf,
     get_official_form_path,
 )
@@ -288,7 +289,6 @@ def _auto_tick_matching_doc(verified_doc_type: str, required_docs: list[str]) ->
         req_lower = req.lower()
         if any(w in req_lower for w in words):
             st.session_state["checked_docs"][str(idx)] = True
-            st.session_state[f"chk_doc_{idx}"] = True
             break
 
 
@@ -529,6 +529,8 @@ if case_data:
                 checked_count = 0
                 for idx, doc_item in enumerate(required_docs):
                     default_checked = bool(st.session_state["checked_docs"].get(str(idx), False))
+                    if default_checked:
+                        st.session_state[f"chk_doc_{idx}"] = True
                     is_checked = st.checkbox(
                         doc_item,
                         value=default_checked,
@@ -691,6 +693,10 @@ if case_data:
                 svc_lower = service_name.lower()
                 if template_id == "generic" and any(k in svc_lower for k in ("nic", "identity card", "හැඳුනුම්පත", "அடையாள")):
                     template_id = "nic_drp_1_7_8"
+                elif template_id == "generic" and any(
+                    k in svc_lower for k in ("jack", "jak", "kos", "tree", "timber", "felling", "කොස්", "ගස්", "மரம்")
+                ):
+                    template_id = "timber_cutting_permit"
 
                 official_form_path = get_official_form_path(template_id)
                 ext = st.session_state.get("extracted_fields", {})
@@ -843,6 +849,214 @@ if case_data:
                             label="⬇️ Download Official Filled DRP Form B (Flat PDF)",
                             data=st.session_state["generated_pdf_bytes"],
                             file_name=st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf"),
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
+                elif template_id == "timber_cutting_permit" and official_form_path:
+                    meta = FORM_TEMPLATES["timber_cutting_permit"]
+                    st.markdown(
+                        f'<span class="pdpa-badge">📄 Official Backend Form Loaded: {meta["title"]}</span>',
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(
+                        "Fill or review your details in English/transliterated text below before stamping onto Page 1 "
+                        "of the official KTN/ADM/FORM-11 PDF (Pages 2 & 3 remain blank for the Grama Niladhari & Timber Committee)."
+                    )
+
+                    with st.expander("👀 Preview Official Blank Form (Page 1)"):
+                        blank_preview = render_upload_to_jpeg_bytes(
+                            official_form_path.read_bytes(),
+                            filename=official_form_path.name,
+                            page_index=0,
+                        )
+                        st.image(blank_preview, caption=meta["title"], use_container_width=True)
+
+                    default_name = " ".join(
+                        p for p in [ext.get("family_name", ""), ext.get("given_name", ""), ext.get("surname", "")] if p
+                    )
+                    default_addr = ", ".join(
+                        p for p in [ext.get("house_no", ""), ext.get("street", ""), ext.get("city", "")] if p
+                    )
+
+                    reason_labels = {
+                        "hazardous": "2) Hazardous / Dangerous (අනතුරුදායක නිසා)",
+                        "house_construction": "3) Building a House (නිවාසය තැනීමට)",
+                        "naturally_dead": "5) Naturally Dead / Withered (මැරී ඇති නිසා)",
+                        "non_yielding": "6) Non-Yielding (ඵල නොදරන නිසා)",
+                        "ceb_directive": "7) CEB / Electricity Board Notice (විදුලිබල මණ්ඩල දැන්වීම)",
+                        "public_development": "1) Public Development (පොදු සංවර්ධන)",
+                        "court_order": "4) Court / Mediation Board Order (අධිකරණ තීරණය)",
+                    }
+
+                    with st.form("timber_cutting_official_form"):
+                        st.markdown("**1–7. Applicant & Land Details**")
+                        t_name = st.text_input("1. Applicant's Full Name", value=default_name)
+                        t_addr = st.text_input("2. Applicant's Address", value=default_addr)
+                        tc1, tc2 = st.columns(2)
+                        with tc1:
+                            t_phone = st.text_input("3. Telephone Number", value=default_phone)
+                            t_deed = st.text_input("5. Land Deed No. & Date", value="")
+                            t_land_name = st.text_input("7. Name of Land", value="")
+                        with tc2:
+                            t_gn = st.text_input("4. Grama Niladhari Division", value=ext.get("gn_division", ""))
+                            t_own = st.selectbox(
+                                "6. Land Ownership",
+                                ["Freehold (Sinnakkara)", "Shared (Hawul)", "Swarnabhoomi / Jayabhoomi"],
+                            )
+
+                        st.markdown("**8–10. Land Extent, Survey Plan & Boundaries**")
+                        ec1, ec2, ec3 = st.columns(3)
+                        with ec1:
+                            t_acres = st.text_input("8a. Acres", value="0")
+                        with ec2:
+                            t_roods = st.text_input("8b. Roods", value="0")
+                        with ec3:
+                            t_perches = st.text_input("8c. Perches", value="")
+                        pc1, pc2 = st.columns(2)
+                        with pc1:
+                            t_plan = st.text_input("9a. Survey Plan No. & Date", value="")
+                            t_north = st.text_input("10a. North Boundary", value="")
+                            t_east = st.text_input("10c. East Boundary", value="")
+                        with pc2:
+                            t_lot = st.text_input("9b. Lot No.", value="")
+                            t_south = st.text_input("10b. South Boundary", value="")
+                            t_west = st.text_input("10d. West Boundary", value="")
+
+                        st.markdown("**11–13. Existing Trees & Trees to Fell**")
+                        tr1, tr2, tr3, tr4 = st.columns(4)
+                        with tr1:
+                            t_ex_jack = st.text_input("11. Jack (Kos)", value="")
+                        with tr2:
+                            t_ex_bread = st.text_input("11. Breadfruit (Del)", value="")
+                        with tr3:
+                            t_ex_coco = st.text_input("11. Coconut (Pol)", value="")
+                        with tr4:
+                            t_ex_palm = st.text_input("11. Female Palmyra", value="")
+
+                        t_fell_count = st.text_input("12. Number of Trees Requested to Fell", value="1")
+
+                        st.caption("13. Tree Details (Row 1 — primary tree)")
+                        r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+                        with r1c1:
+                            t1_species = st.text_input("Species", value="Jack (Kos)", key="t1_sp")
+                        with r1c2:
+                            t1_height = st.text_input("Height (ft)", value="", key="t1_ht")
+                        with r1c3:
+                            t1_girth = st.text_input("Girth (ft)", value="", key="t1_gr")
+                        with r1c4:
+                            t1_yield = st.text_input("Yield Status", value="Non-yielding", key="t1_yd")
+
+                        with st.expander("Add 2nd Tree Row (Optional)"):
+                            r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+                            with r2c1:
+                                t2_species = st.text_input("Species", value="", key="t2_sp")
+                            with r2c2:
+                                t2_height = st.text_input("Height (ft)", value="", key="t2_ht")
+                            with r2c3:
+                                t2_girth = st.text_input("Girth (ft)", value="", key="t2_gr")
+                            with r2c4:
+                                t2_yield = st.text_input("Yield Status", value="", key="t2_yd")
+
+                        st.markdown("**14–17. Reason, Prior Felling & Directions**")
+                        t_reasons = st.multiselect(
+                            "14. Reason(s) for Felling",
+                            options=list(reason_labels.keys()),
+                            default=["hazardous"],
+                            format_func=lambda k: reason_labels[k],
+                        )
+                        pf1, pf2, pf3 = st.columns(3)
+                        with pf1:
+                            t_prev = st.selectbox("15. Previously Felled?", ["No", "Yes"])
+                        with pf2:
+                            t_prev_cnt = st.text_input("15.1. If Yes, How Many?", value="0")
+                        with pf3:
+                            t_replant = st.text_input("16. Replanted Same Species", value="")
+
+                        t_directions = st.text_area(
+                            "17. Short Directions from Divisional Secretariat to Land (with landmarks)",
+                            value="",
+                            height=80,
+                        )
+                        t_date = st.text_input("Application Date (YYYY-MM-DD)", value="")
+
+                        submitted_timber = st.form_submit_button(
+                            "📄 Stamp Official Timber Cutting Permit (Flat Print-Ready PDF)",
+                            type="primary",
+                            use_container_width=True,
+                        )
+
+                    if submitted_timber:
+                        tree_rows = []
+                        if t1_species.strip():
+                            tree_rows.append(
+                                {
+                                    "no": "1",
+                                    "species": t1_species,
+                                    "height_ft": t1_height,
+                                    "girth_ft": t1_girth,
+                                    "yield_status": t1_yield,
+                                }
+                            )
+                        if t2_species.strip():
+                            tree_rows.append(
+                                {
+                                    "no": "2",
+                                    "species": t2_species,
+                                    "height_ft": t2_height,
+                                    "girth_ft": t2_girth,
+                                    "yield_status": t2_yield,
+                                }
+                            )
+
+                        timber_details = {
+                            "applicant_name": t_name,
+                            "applicant_address": t_addr,
+                            "phone": t_phone,
+                            "gn_division": t_gn,
+                            "deed_no_date": t_deed,
+                            "ownership_type": t_own,
+                            "land_name": t_land_name,
+                            "extent_acres": t_acres,
+                            "extent_roods": t_roods,
+                            "extent_perches": t_perches,
+                            "plan_no_date": t_plan,
+                            "lot_no": t_lot,
+                            "boundary_north": t_north,
+                            "boundary_south": t_south,
+                            "boundary_east": t_east,
+                            "boundary_west": t_west,
+                            "existing_jack": t_ex_jack,
+                            "existing_breadfruit": t_ex_bread,
+                            "existing_coconut": t_ex_coco,
+                            "existing_palmyra": t_ex_palm,
+                            "trees_to_fell_count": t_fell_count,
+                            "tree_rows": tree_rows,
+                            "felling_reasons": t_reasons,
+                            "previously_felled": t_prev,
+                            "previously_felled_count": t_prev_cnt,
+                            "replanted_count": t_replant,
+                            "directions": t_directions,
+                            "application_date": t_date,
+                        }
+                        st.session_state["generated_pdf_bytes"] = fill_timber_cutting_permit_pdf(timber_details)
+                        st.session_state["generated_pdf_name"] = "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
+
+                    if st.session_state.get("generated_pdf_bytes"):
+                        st.success("Official Timber Cutting Permit (KTN/ADM/FORM-11) stamped as a flat print-ready PDF!")
+                        with st.expander("👀 Preview Your Filled Official Form (Page 1)", expanded=True):
+                            st.image(
+                                render_upload_to_jpeg_bytes(
+                                    st.session_state["generated_pdf_bytes"], "filled_timber.pdf", page_index=0
+                                ),
+                                caption="Page 1 (Filled — Pages 2 & 3 preserved for GN & Timber Committee)",
+                                use_container_width=True,
+                            )
+                        st.download_button(
+                            label="⬇️ Download Official Filled Timber Cutting Permit (Flat PDF)",
+                            data=st.session_state["generated_pdf_bytes"],
+                            file_name=st.session_state.get(
+                                "generated_pdf_name", "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
+                            ),
                             mime="application/pdf",
                             use_container_width=True,
                         )
