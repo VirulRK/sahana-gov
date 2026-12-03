@@ -223,10 +223,7 @@ def _init_session_state() -> None:
         "verified_docs": [],
         "local_pii_ram": {"nics": [], "phones": []},
         "extracted_fields": {},
-        "pending_redacted_bytes": None,
-        "pending_redacted_count": 0,
-        "pending_redacted_source": "",
-        "pending_sent_to_ai": False,
+        "pending_redacted_docs": [],
         "paper_form_guide": None,
         "generated_pdf_bytes": None,
         "session_cleared_msg": False,
@@ -269,10 +266,7 @@ def _run_analysis(
             st.session_state["checked_docs"] = {}
             st.session_state["verified_docs"] = []
             st.session_state["extracted_fields"] = {}
-            st.session_state["pending_redacted_bytes"] = None
-            st.session_state["pending_redacted_count"] = 0
-            st.session_state["pending_redacted_source"] = ""
-            st.session_state["pending_sent_to_ai"] = False
+            st.session_state["pending_redacted_docs"] = []
             st.session_state["paper_form_guide"] = None
             st.session_state["generated_pdf_bytes"] = None
             status.update(label="Guidance ready!", state="complete", expanded=False)
@@ -540,7 +534,7 @@ if case_data:
                     if is_checked:
                         checked_count += 1
 
-                readiness_pct = int(20 + (80 * checked_count / total_docs))
+                readiness_pct = round(100 * checked_count / total_docs)
                 st.progress(readiness_pct / 100.0)
                 if checked_count == total_docs:
                     st.success(
@@ -562,105 +556,151 @@ if case_data:
             else:
                 st.info("No supporting documents required for this step.")
 
-        # TAB 2: Feature 2 (Multi-Page PDF Picker) + Feature 3 (Two-Step Privacy Gate)
+        # TAB 2: Multi-File (Up to 5) + Multi-Page PDF Picker + Two-Step Privacy Gate
         with tabs[1]:
+            MAX_VERIFY_FILES = 5
             st.caption(
-                "Upload a photo or PDF of your deed, house plan, or business registration. "
-                "Step 1 masks your NIC and phone locally so you can inspect the black boxes BEFORE Step 2 sends anything to AI."
+                f"Upload up to **{MAX_VERIFY_FILES} supporting documents** at once (deed, house plan, NIC, business registration). "
+                "Step 1 masks your NIC and phone locally so you can inspect the black REDACTED bars BEFORE Step 2 sends anything to AI."
             )
 
-            uploaded_doc = st.file_uploader(
-                "Upload supporting document (JPG, PNG, or PDF)",
+            uploaded_docs = st.file_uploader(
+                f"Upload supporting documents (max {MAX_VERIFY_FILES} files — JPG, PNG, or PDF)",
                 type=["jpg", "jpeg", "png", "pdf"],
+                accept_multiple_files=True,
                 key="doc_uploader",
             )
 
-            doc_page_idx = 0
-            if uploaded_doc is not None:
-                raw_doc_bytes = uploaded_doc.getvalue()
-                total_pages = get_upload_page_count(raw_doc_bytes, filename=uploaded_doc.name)
-                if total_pages > 1:
-                    selected_page = st.number_input(
-                        f"Select PDF page to inspect (1 – {total_pages})",
-                        min_value=1,
-                        max_value=total_pages,
-                        value=1,
-                        step=1,
-                        key="doc_pdf_page",
-                    )
-                    doc_page_idx = int(selected_page) - 1
+            selected_files = list(uploaded_docs or [])
+            if len(selected_files) > MAX_VERIFY_FILES:
+                st.warning(
+                    f"You selected {len(selected_files)} files. Only the first **{MAX_VERIFY_FILES}** files will be processed at once."
+                )
+                selected_files = selected_files[:MAX_VERIFY_FILES]
 
-                # Step 1: Local-only PII redaction (0 bytes sent to cloud)
-                if st.button("1. Mask PII Locally (Preview Only)", type="primary", use_container_width=True):
-                    with st.status("Running 100% on-device EasyOCR PII scrubber...", expanded=True) as mask_status:
-                        st.write("Scanning image locally and blacking out NIC & phone numbers...")
-                        redacted_bytes, detected_pii = redact_pii_locally(
-                            raw_doc_bytes,
-                            filename=uploaded_doc.name,
-                            page_index=doc_page_idx,
+            page_choices: dict[int, int] = {}
+            if selected_files:
+                for f_idx, up_file in enumerate(selected_files):
+                    raw_b = up_file.getvalue()
+                    n_pages = get_upload_page_count(raw_b, filename=up_file.name)
+                    if n_pages > 1:
+                        picked_p = st.number_input(
+                            f"Select PDF page for `{up_file.name}` (1 – {n_pages})",
+                            min_value=1,
+                            max_value=n_pages,
+                            value=1,
+                            step=1,
+                            key=f"doc_pdf_page_{f_idx}_{up_file.name}",
                         )
-                        for nic in detected_pii.get("nics", []):
-                            if nic not in st.session_state["local_pii_ram"]["nics"]:
-                                st.session_state["local_pii_ram"]["nics"].append(nic)
-                        for phone in detected_pii.get("phones", []):
-                            if phone not in st.session_state["local_pii_ram"]["phones"]:
-                                st.session_state["local_pii_ram"]["phones"].append(phone)
+                        page_choices[f_idx] = int(picked_p) - 1
+                    else:
+                        page_choices[f_idx] = 0
 
-                        st.session_state["pending_redacted_bytes"] = redacted_bytes
-                        st.session_state["pending_redacted_count"] = detected_pii.get("redacted_count", 0)
-                        st.session_state["pending_redacted_source"] = f"{uploaded_doc.name} (Page {doc_page_idx + 1})"
-                        st.session_state["pending_sent_to_ai"] = False
+                btn_label = (
+                    f"1. Mask PII Locally ({len(selected_files)} File{'s' if len(selected_files) > 1 else ''} — Preview Only)"
+                )
+                # Step 1: Local-only PII redaction for all uploaded files (0 bytes sent to cloud)
+                if st.button(btn_label, type="primary", use_container_width=True):
+                    masked_batch: list[dict[str, Any]] = []
+                    with st.status(
+                        f"Running 100% on-device EasyOCR PII scrubber on {len(selected_files)} file(s)...",
+                        expanded=True,
+                    ) as mask_status:
+                        for f_idx, up_file in enumerate(selected_files):
+                            p_idx = page_choices.get(f_idx, 0)
+                            st.write(f"Scanning locally and blacking out NIC & phone numbers on `{up_file.name}` (Page {p_idx + 1})...")
+                            redacted_bytes, detected_pii = redact_pii_locally(
+                                up_file.getvalue(),
+                                filename=up_file.name,
+                                page_index=p_idx,
+                            )
+                            for nic in detected_pii.get("nics", []):
+                                if nic not in st.session_state["local_pii_ram"]["nics"]:
+                                    st.session_state["local_pii_ram"]["nics"].append(nic)
+                            for phone in detected_pii.get("phones", []):
+                                if phone not in st.session_state["local_pii_ram"]["phones"]:
+                                    st.session_state["local_pii_ram"]["phones"].append(phone)
+
+                            masked_batch.append(
+                                {
+                                    "source": f"{up_file.name} (Page {p_idx + 1})",
+                                    "redacted_bytes": redacted_bytes,
+                                    "redacted_count": detected_pii.get("redacted_count", 0),
+                                    "sent_to_ai": False,
+                                }
+                            )
+
+                        st.session_state["pending_redacted_docs"] = masked_batch
+                        total_masked = sum(item["redacted_count"] for item in masked_batch)
                         mask_status.update(
-                            label="Local PII masking complete — nothing sent to cloud yet!",
+                            label=f"Local PII masking complete ({total_masked} region(s) blacked out) — nothing sent to cloud yet!",
                             state="complete",
                             expanded=False,
                         )
 
-            # Side-by-side Preview & Step 2 Confirmation + Results
-            if st.session_state.get("pending_redacted_bytes") or st.session_state["verified_docs"]:
+            # Side-by-side Redacted Previews & Step 2 Confirmation + Results
+            pending_docs: list[dict[str, Any]] = st.session_state.get("pending_redacted_docs", [])
+            if pending_docs or st.session_state["verified_docs"]:
                 prev_col, res_col = st.columns([1.05, 1.15], gap="medium")
                 with prev_col:
-                    if st.session_state.get("pending_redacted_bytes"):
-                        count = st.session_state.get("pending_redacted_count", 0)
-                        sent_flag = st.session_state.get("pending_sent_to_ai", False)
-                        badge_text = (
-                            f"✅ {count} PII region(s) masked — verified by AI"
-                            if sent_flag
-                            else f"🔒 {count} PII region(s) masked locally — NOT sent yet"
-                        )
-                        st.markdown(f'<span class="pdpa-badge">{badge_text}</span>', unsafe_allow_html=True)
-                        st.image(
-                            st.session_state["pending_redacted_bytes"],
-                            caption=f"PDPA-Safe Preview: {st.session_state.get('pending_redacted_source', '')}",
-                            use_container_width=True,
-                        )
+                    if pending_docs:
+                        st.markdown('<div class="micro-label">PDPA-Safe Redacted Previews (Sent to AI)</div>', unsafe_allow_html=True)
+                        for d_idx, item in enumerate(pending_docs, start=1):
+                            count = item.get("redacted_count", 0)
+                            sent_flag = item.get("sent_to_ai", False)
+                            if count > 0:
+                                badge_text = (
+                                    f"✅ {d_idx}. {count} PII region(s) masked — verified by AI"
+                                    if sent_flag
+                                    else f"🔒 {d_idx}. {count} PII region(s) masked locally — NOT sent yet"
+                                )
+                                st.markdown(f'<span class="pdpa-badge">{badge_text}</span>', unsafe_allow_html=True)
+                            else:
+                                st.warning(
+                                    f"⚠️ **{d_idx}. {item['source']}** — 0 printed NIC/phone numbers auto-detected. "
+                                    "Double-check the preview below before sending (handwritten IDs may not be auto-masked)."
+                                )
+                            st.image(
+                                item["redacted_bytes"],
+                                caption=f"PDPA-Safe Redacted Preview: {item['source']}",
+                                use_container_width=True,
+                            )
 
                         # Step 2: Explicit citizen confirmation before cloud Vision call
-                        if not sent_flag:
+                        unverified_items = [it for it in pending_docs if not it.get("sent_to_ai")]
+                        if unverified_items:
                             if st.button(
-                                "2. Confirm & Send Redacted Copy to Gemini Vision",
+                                f"2. Confirm & Send {len(unverified_items)} Redacted Cop{'ies' if len(unverified_items) > 1 else 'y'} to Gemini Vision",
                                 type="primary",
                                 use_container_width=True,
                             ):
-                                with st.status("Verifying redacted copy with Gemini Vision...", expanded=True) as v_status:
+                                with st.status(
+                                    f"Verifying {len(unverified_items)} redacted cop{'ies' if len(unverified_items) > 1 else 'y'} with Gemini Vision...",
+                                    expanded=True,
+                                ) as v_status:
                                     try:
-                                        verification = verify_redacted_document(
-                                            redacted_image_bytes=st.session_state["pending_redacted_bytes"],
-                                            required_documents_list=required_docs,
-                                            service_name=service_name,
-                                            user_language=output_lang,
-                                        )
-                                        st.session_state["verified_docs"].append(verification)
-                                        new_fields = verification.get("extracted_fields") or {}
-                                        for fk, fv in new_fields.items():
-                                            if isinstance(fv, str) and fv.strip():
-                                                st.session_state["extracted_fields"][fk] = fv.strip()
-                                        st.session_state["pending_sent_to_ai"] = True
-                                        if verification.get("is_valid"):
-                                            _auto_tick_matching_doc(
-                                                verification.get("document_type", ""),
-                                                required_docs,
+                                        for item in pending_docs:
+                                            if item.get("sent_to_ai"):
+                                                continue
+                                            st.write(f"Checking redacted copy of `{item['source']}`...")
+                                            verification = verify_redacted_document(
+                                                redacted_image_bytes=item["redacted_bytes"],
+                                                required_documents_list=required_docs,
+                                                service_name=service_name,
+                                                user_language=output_lang,
                                             )
+                                            verification["source_file"] = item["source"]
+                                            st.session_state["verified_docs"].append(verification)
+                                            new_fields = verification.get("extracted_fields") or {}
+                                            for fk, fv in new_fields.items():
+                                                if isinstance(fv, str) and fv.strip():
+                                                    st.session_state["extracted_fields"][fk] = fv.strip()
+                                            item["sent_to_ai"] = True
+                                            if verification.get("is_valid"):
+                                                _auto_tick_matching_doc(
+                                                    verification.get("document_type", ""),
+                                                    required_docs,
+                                                )
                                         v_status.update(label="Verification complete!", state="complete", expanded=False)
                                         st.rerun()
                                     except Exception as exc:
@@ -671,19 +711,20 @@ if case_data:
                     if st.session_state["verified_docs"]:
                         st.markdown('<div class="micro-label">Verification Results</div>', unsafe_allow_html=True)
                         for idx, v in enumerate(st.session_state["verified_docs"], start=1):
+                            src_label = f" ({v['source_file']})" if v.get("source_file") else ""
                             if v.get("is_valid"):
-                                st.success(f"**{idx}. {v.get('document_type', 'Document')} — PASS**\n\n{v.get('summary', '')}")
+                                st.success(f"**{idx}. {v.get('document_type', 'Document')}{src_label} — PASS**\n\n{v.get('summary', '')}")
                             else:
                                 warnings = v.get("missing_items_or_warnings") or []
                                 warn_list = "\n".join(f"- {w}" for w in warnings)
                                 st.warning(
-                                    f"**{idx}. {v.get('document_type', 'Document')} — ACTION NEEDED**\n\n"
+                                    f"**{idx}. {v.get('document_type', 'Document')}{src_label} — ACTION NEEDED**\n\n"
                                     f"{v.get('summary', '')}\n\n{warn_list}"
                                 )
-                    elif st.session_state.get("pending_redacted_bytes"):
+                    elif pending_docs:
                         st.info(
-                            "Inspect the black boxes on the left to make sure your NIC and phone number are hidden, "
-                            "then click **2. Confirm & Send Redacted Copy to Gemini Vision**."
+                            "Inspect the black **REDACTED** bars on the left to make sure your NIC and phone numbers are hidden, "
+                            "then click **2. Confirm & Send Redacted Copies to Gemini Vision**."
                         )
 
         # TAB 3: Adaptive Output (Official .gov.lk Flat PDF Stamping or Paper-Only Counter Guide)

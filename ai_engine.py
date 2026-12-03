@@ -42,10 +42,7 @@ _UDA_KEYWORDS = (
     "setback",
     "thappa",
     "biththi",
-    "geyak",
-    "house",
     "construction",
-    "permit",
 )
 
 
@@ -57,7 +54,7 @@ def _get_client() -> genai.Client:
         )
     return genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(timeout=45_000),
+        http_options=types.HttpOptions(timeout=90_000),
     )
 
 
@@ -70,9 +67,10 @@ def get_loaded_pdf_names() -> list[str]:
 
 def _select_relevant_pdfs(user_text: str | None) -> list[Path]:
     """
-    Keep payloads lean to reduce latency and 503 load spikes:
-    always include compact PDFs, and attach the large 4.7 MB UDA regulations PDF
-    only when text mentions building/wall terms or when text is empty.
+    Keep payloads lean to reduce latency, timeouts, and 503 load spikes:
+    - For UDA/boundary-wall queries, attach ONLY `uda_regulations.pdf` so Gemini
+      focuses cleanly on the 4.7 MB UDA Gazette without 8 unrelated PDFs.
+    - For all other queries, attach the compact PDFs and skip `uda_regulations.pdf`.
     """
     if not OFFICIAL_PDFS_DIR.exists():
         return []
@@ -83,9 +81,11 @@ def _select_relevant_pdfs(user_text: str | None) -> list[Path]:
 
     lowered = user_text.lower()
     include_uda = any(kw in lowered for kw in _UDA_KEYWORDS)
-    selected = [
-        p for p in all_pdfs if include_uda or p.name != "uda_regulations.pdf"
-    ]
+    if include_uda:
+        uda_only = [p for p in all_pdfs if p.name == "uda_regulations.pdf"]
+        if uda_only:
+            return uda_only
+    selected = [p for p in all_pdfs if p.name != "uda_regulations.pdf"]
     return selected or all_pdfs
 
 
@@ -143,10 +143,11 @@ def _generate_with_retry_and_fallback(
             candidates.append(m)
 
     errors: list[str] = []
+    active_client = client
     for model_id in candidates:
         for attempt in range(retries_per_model):
             try:
-                return client.models.generate_content(
+                return active_client.models.generate_content(
                     model=model_id,
                     contents=contents,
                     config=config,
@@ -154,7 +155,19 @@ def _generate_with_retry_and_fallback(
             except Exception as exc:
                 err_str = str(exc)
                 is_not_found = "404" in err_str or "NOT_FOUND" in err_str
-                is_transient = any(
+                is_socket_drop = any(
+                    token in err_str
+                    for token in (
+                        "Broken pipe",
+                        "Errno 32",
+                        "ConnectionReset",
+                        "Connection reset",
+                        "RemoteProtocolError",
+                        "Server disconnected",
+                        "EOF",
+                    )
+                )
+                is_transient = is_socket_drop or any(
                     token in err_str
                     for token in (
                         "503",
@@ -171,11 +184,13 @@ def _generate_with_retry_and_fallback(
                 if is_not_found:
                     errors.append(f"{model_id}: 404 Not Found")
                     break
+                if is_socket_drop:
+                    active_client = _get_client()
                 if is_transient and attempt < retries_per_model - 1:
                     time.sleep(1.5)
                     continue
                 if is_transient:
-                    errors.append(f"{model_id}: busy/timeout ({err_str[:120]})")
+                    errors.append(f"{model_id}: busy/network ({err_str[:120]})")
                     break
                 raise
 
@@ -254,7 +269,7 @@ You understand Sinhala, Tamil, English, Singlish (Sinhala written in Latin scrip
 
 CRITICAL GROUNDING & HONESTY RULES:
 1. First check whether the citizen's request is covered by the attached official Sri Lankan PDFs:
-   - UDA Planning & Development Regulations (including Section 57(2) Blind Wall rule on boundary walls, setbacks, Development Permits).
+   - UDA Planning & Development Regulations (`uda_regulations.pdf`): including the **Blind Wall rule (Section 57(2) / UDA Planning & Development Regulations)** — you CANNOT place windows, doors, or ventilation openings in a boundary/blind wall facing an adjoining neighbor's property without maintaining the required open setback / light-and-ventilation space (a blind wall on/near the boundary must be completely solid, and eaves/rainwater must not discharge onto the neighbor's land). Also covers setbacks and Development Permits.
    - Income Certificate guidelines & forms (Imbulpe DS / Thimbirigasyaya DS: GN recommendation first, then DS; proof of income such as Business Registration, 3 months tea leaf bills + land deed, or salary details).
    - Colombo Divisional Secretariat & Grama Niladhari Citizen Charter (50+ services including residency/character certificates, valuation certificates, NIC certification, business registration recommendations, birth/death/marriage certificates, timber transport permits, cutting jack trees, land licenses, etc.).
    - Felling of Trees (Control) Act (Cap 284 / No. 9 of 1951) AND Felling of Trees (Control) (Amendment) Act, No. 1 of 2000: Protected trees (Jak/Kos, Breadfruit, Female Palmyra) require a Divisional Secretary permit. ALWAYS cite the 2000 Amendment (Act No. 1 of 2000) penalty: fine of Rs. 5,000 to Rs. 50,000, or imprisonment of 6 months to 1 year, or both, plus forfeiture to the State.
@@ -262,7 +277,7 @@ CRITICAL GROUNDING & HONESTY RULES:
 2. If the request IS covered by the attached PDFs:
    - Set `is_grounded_in_official_pdfs` = true.
    - Cite the exact Act, Section, Circular, or Citizen Charter item from the attached PDFs in `law_citation`.
-   - For Boundary Wall rules with no form needed, set intent="law_only" and form_type="none".
+   - For Boundary Wall / parapet wall / windows-facing-neighbor legal questions where no government form is needed, ALWAYS set `intent="law_only"`, `form_type="none"`, `form_template_id="generic"`, `office_sequence=[]`, and `required_documents=[]`, and clearly explain the UDA Section 57(2) Blind Wall rule in `law_summary`.
    - For Income Certificate or counter-only GN/DS forms, set intent="docs_only" (or "both") and form_type="paper_only".
    - For Jackfruit/Kos tree felling permit or services with downloadable forms (NIC, Business Registration, Timber Transport), set intent="both" (or "docs_only") and form_type="online_pdf".
    - Set `form_template_id` to `"nic_drp_1_7_8"` for NIC applications, `"timber_cutting_permit"` for Jack/Kos, Breadfruit, Female Palmyra, or Coconut tree felling permits, and `"generic"` for all other services.
