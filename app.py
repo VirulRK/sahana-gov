@@ -192,170 +192,92 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Civic-tech design system: calm, trustworthy, dark & light mode native,
-# consistent rounded corners, subtle translucent surfaces, clear hierarchy
+# Load minimalist obsidian monochrome theme from styles.css
+with open("styles.css", encoding="utf-8") as _css_file:
+    st.markdown(f"<style>{_css_file.read()}</style>", unsafe_allow_html=True)
+
+# Monochrome component helpers for pills, badges, citations & stepper
 st.markdown(
     """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
-    html, body, [class*="css"] {
-        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-    .block-container {
-        padding-top: 2rem;
-        padding-bottom: 5rem;
-        max-width: 780px;
-    }
-
-    /* Hero Header */
-    .hero-wrap {
-        padding: 18px 22px;
-        border-radius: 14px;
-        background: linear-gradient(135deg, rgba(15, 44, 89, 0.22), rgba(2, 132, 199, 0.10));
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        margin-bottom: 1.25rem;
-    }
-    .hero-top {
+    .top-status-bar {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-bottom: 6px;
+        padding-bottom: 0.75rem;
+        margin-bottom: 1.1rem;
+        border-bottom: 1px solid #1F1F1F;
     }
-    .hero-title {
-        font-size: 1.75rem;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        margin: 0;
-        line-height: 1.2;
-    }
-    .hero-sub {
+    .hero-subtitle {
+        text-align: center;
+        color: #A3A3A3;
         font-size: 0.94rem;
-        opacity: 0.82;
-        margin: 4px 0 10px 0;
-        line-height: 1.45;
-    }
-    .trust-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        align-items: center;
+        margin: 0 auto 1.6rem auto;
+        max-width: 620px;
+        line-height: 1.5;
     }
     .trust-pill {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        font-size: 0.75rem;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.72rem;
         font-weight: 600;
-        letter-spacing: 0.03em;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
         padding: 4px 10px;
         border-radius: 999px;
-        background: rgba(16, 185, 129, 0.14);
-        color: #34d399;
-        border: 1px solid rgba(16, 185, 129, 0.30);
+        background: rgba(34, 197, 94, 0.12);
+        color: #22C55E;
+        border: 1px solid rgba(34, 197, 94, 0.30);
     }
-    .notice-pill {
+    .notice-pill, .pdpa-badge {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        font-size: 0.75rem;
+        gap: 6px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.74rem;
         font-weight: 500;
         padding: 4px 10px;
         border-radius: 999px;
-        background: rgba(148, 163, 184, 0.12);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        opacity: 0.88;
-    }
-
-    /* Section Micro-Labels */
-    .micro-label {
-        font-size: 0.72rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        opacity: 0.65;
-        margin-bottom: 6px;
-    }
-
-    /* Adaptive Surface Cards (Dark & Light Mode Safe) */
-    .law-card {
-        border-radius: 12px;
-        padding: 18px 20px;
-        margin-bottom: 1rem;
-        background: rgba(245, 158, 11, 0.09);
-        border: 1px solid rgba(245, 158, 11, 0.30);
-        border-left: 4px solid #f59e0b;
-    }
-    .law-card h4, .docs-card h4 {
-        margin: 0 0 8px 0;
-        font-size: 1.05rem;
-        font-weight: 600;
-    }
-    .law-card p {
-        margin: 0 0 8px 0;
-        line-height: 1.55;
-        font-size: 0.94rem;
+        background: #181818;
+        color: #D4D4D4;
+        border: 1px solid #242424;
+        margin-bottom: 0.5rem;
     }
     .citation-box {
-        font-size: 0.84rem;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.80rem;
+        color: #D4D4D4;
         padding: 8px 12px;
         border-radius: 8px;
-        background: rgba(245, 158, 11, 0.10);
-        border: 1px solid rgba(245, 158, 11, 0.22);
-        margin-top: 8px;
+        background: #0A0A0A;
+        border: 1px solid #242424;
+        margin-top: 10px;
     }
-    .docs-card {
-        border-radius: 12px;
-        padding: 18px 20px;
-        margin-bottom: 1rem;
-        background: rgba(14, 165, 233, 0.08);
-        border: 1px solid rgba(14, 165, 233, 0.26);
-        border-left: 4px solid #0ea5e9;
-    }
-
-    /* Office Sequence Stepper */
     .step-item {
         display: flex;
         align-items: flex-start;
         gap: 12px;
         margin-bottom: 10px;
-        line-height: 1.45;
+        line-height: 1.48;
         font-size: 0.93rem;
+        color: #E5E5E5;
     }
     .step-num {
         flex-shrink: 0;
         width: 24px;
         height: 24px;
         border-radius: 999px;
-        background: rgba(14, 165, 233, 0.20);
-        border: 1px solid rgba(14, 165, 233, 0.45);
+        background: #181818;
+        border: 1px solid #3F3F46;
+        color: #FFFFFF;
+        font-family: 'JetBrains Mono', monospace;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 0.78rem;
-        font-weight: 700;
-    }
-
-    /* PDPA Privacy Badge */
-    .pdpa-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background: rgba(16, 185, 129, 0.15);
-        color: #34d399;
-        border: 1px solid rgba(16, 185, 129, 0.35);
-        padding: 5px 12px;
-        border-radius: 999px;
-        font-size: 0.80rem;
+        font-size: 0.76rem;
         font-weight: 600;
-        margin-bottom: 0.6rem;
-    }
-
-    div.stButton > button, div.stDownloadButton > button {
-        border-radius: 10px !important;
-        font-weight: 500 !important;
     }
     </style>
     """,
@@ -525,23 +447,17 @@ with st.sidebar:
         _clear_all_session_data(local_storage)
         st.rerun()
 
-# Clean Civic Hero Header
+# Minimalist Obsidian Header
 st.markdown(
     """
-    <div class="hero-wrap">
-        <div class="hero-top">
-            <h1 class="hero-title">🏛️ SahanaGov</h1>
-            <span class="trust-pill">🛡️ PDPA 2027 Zero-Retention</span>
-        </div>
-        <p class="hero-sub">
-            Zero-Rejection Government Preparation Assistant for Sri Lanka — check laws, office order,
-            and verify documents at home before visiting the counter.
-        </p>
-        <div class="trust-row">
-            <span class="notice-pill">📄 Grounded in 9 official Sri Lankan circulars — not formal legal advice</span>
-            <span class="notice-pill">🗣️ Sinhala · Tamil · English · Singlish</span>
-        </div>
+    <div class="top-status-bar">
+        <span class="micro-label"><span class="status-dot"></span> PDPA 2027 ZERO-RETENTION</span>
+        <span class="micro-label">10 OFFICIAL CIRCULARS</span>
     </div>
+    <h1 class="mono-title">SahanaGov</h1>
+    <p class="hero-subtitle">
+        Zero-Rejection Government Preparation Assistant for Sri Lanka — verify laws, office order, and documents before visiting the counter.
+    </p>
     """,
     unsafe_allow_html=True,
 )
@@ -589,13 +505,13 @@ with lang_col:
     st.session_state["preferred_language"] = selected_lang
 
 demo_cols = st.columns(4)
-if demo_cols[0].button("🧱 Boundary Wall Rule", use_container_width=True, help="UDA Section 57(2) Blind Wall law check"):
+if demo_cols[0].button("Boundary Wall Rule →", type="secondary", use_container_width=True, help="UDA Section 57(2) Blind Wall law check"):
     _run_analysis(user_text="Can I build a boundary wall with windows facing my neighbor?")
-if demo_cols[1].button("🏪 Income Certificate", use_container_width=True, help="Paper-only GN → DS workflow"):
+if demo_cols[1].button("Income Certificate →", type="secondary", use_container_width=True, help="Paper-only GN → DS workflow"):
     _run_analysis(user_text="I run a small shop and need an income certificate from the Divisional Secretariat.")
-if demo_cols[2].button("🌳 Jackfruit Trees", use_container_width=True, help="Singlish full-stack demo with 2000 Amendment"):
+if demo_cols[2].button("Jackfruit Trees →", type="secondary", use_container_width=True, help="Singlish full-stack demo with 2000 Amendment"):
     _run_analysis(user_text="Mage watte kos gas 4k kapanna ona geyak hadanna")
-if demo_cols[3].button("🚗 Vehicle Transfer (MTA 6/8)", use_container_width=True, help="DMT Motor Vehicle Ownership Transfer (MTA 6 & MTA 8)"):
+if demo_cols[3].button("Vehicle Transfer →", type="secondary", use_container_width=True, help="DMT Motor Vehicle Ownership Transfer (MTA 6 & MTA 8)"):
     _run_analysis(user_text="I just bought a used car and want to transfer ownership to my name.")
 
 raw_mic_event = _RAW_MIC_COMPONENT(key="raw_mic_recorder")
@@ -687,14 +603,13 @@ if case_data:
     if intent in ("law_only", "both") and (case_data.get("law_summary") or case_data.get("law_citation")):
         law_summary = case_data.get("law_summary", "")
         law_citation = case_data.get("law_citation", "")
-        st.markdown(
-            f'<div class="law-card">'
-            f"<h4>⚖️ Rules & Laws You Must Know</h4>"
-            f"<p>{law_summary}</p>"
-            f'<div class="citation-box"><strong>Official Citation:</strong> {law_citation}</div>'
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+        with st.container(border=True):
+            st.markdown('<div class="micro-label">Rules &amp; Laws You Must Know</div>', unsafe_allow_html=True)
+            st.write(law_summary)
+            st.markdown(
+                f'<div class="citation-box"><strong>Official Citation:</strong> {law_citation}</div>',
+                unsafe_allow_html=True,
+            )
 
     # Card 2: Office Sequence, Functional Readiness Checklist & Action Tabs (shown for "docs_only" or "both")
     if intent in ("docs_only", "both"):
@@ -707,19 +622,14 @@ if case_data:
             for i, step in enumerate(office_sequence, start=1)
         )
         time_html = (
-            f'<div style="margin-top:10px;font-size:0.86rem;opacity:0.88;">'
-            f"<strong>⏱️ Citizen Charter Time:</strong> {estimated_time}</div>"
+            f'<div style="margin-top:10px;font-size:0.86rem;color:#A3A3A3;">'
+            f"<strong>Citizen Charter Time:</strong> {estimated_time}</div>"
             if estimated_time
             else ""
         )
-        st.markdown(
-            f'<div class="docs-card">'
-            f"<h4>🏢 Where to Go (Exact Office Sequence)</h4>"
-            f"{steps_html}"
-            f"{time_html}"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+        with st.container(border=True):
+            st.markdown('<div class="micro-label">Where to Go (Exact Office Sequence)</div>', unsafe_allow_html=True)
+            st.markdown(f"{steps_html}{time_html}", unsafe_allow_html=True)
 
         # Stateful Tabbed Workspace (persists across button clicks without jumping back to Tab 1)
         tab_labels = ["✅ Document Checklist", "🛡️ Verify Docs (PDPA-Safe)"]
@@ -960,24 +870,25 @@ if case_data:
                                         st.error(f"Document verification failed: {exc}")
 
                 with res_col:
-                    if st.session_state["verified_docs"]:
-                        st.markdown('<div class="micro-label">Verification Results</div>', unsafe_allow_html=True)
-                        for idx, v in enumerate(st.session_state["verified_docs"], start=1):
-                            src_label = f" ({v['source_file']})" if v.get("source_file") else ""
-                            if v.get("is_valid"):
-                                st.success(f"**{idx}. {v.get('document_type', 'Document')}{src_label} — PASS**\n\n{v.get('summary', '')}")
-                            else:
-                                warnings = v.get("missing_items_or_warnings") or []
-                                warn_list = "\n".join(f"- {w}" for w in warnings)
-                                st.warning(
-                                    f"**{idx}. {v.get('document_type', 'Document')}{src_label} — ACTION NEEDED**\n\n"
-                                    f"{v.get('summary', '')}\n\n{warn_list}"
-                                )
-                    elif pending_docs:
-                        st.info(
-                            "Inspect the black **REDACTED** bars on the left to make sure your NIC and phone numbers are hidden, "
-                            "then click **2. Confirm & Send Redacted Copies to Gemini Vision**."
-                        )
+                    with st.container(border=True):
+                        if st.session_state["verified_docs"]:
+                            st.markdown('<div class="micro-label">Verification Results</div>', unsafe_allow_html=True)
+                            for idx, v in enumerate(st.session_state["verified_docs"], start=1):
+                                src_label = f" ({v['source_file']})" if v.get("source_file") else ""
+                                if v.get("is_valid"):
+                                    st.success(f"**{idx}. {v.get('document_type', 'Document')}{src_label} — PASS**\n\n{v.get('summary', '')}")
+                                else:
+                                    warnings = v.get("missing_items_or_warnings") or []
+                                    warn_list = "\n".join(f"- {w}" for w in warnings)
+                                    st.warning(
+                                        f"**{idx}. {v.get('document_type', 'Document')}{src_label} — ACTION NEEDED**\n\n"
+                                        f"{v.get('summary', '')}\n\n{warn_list}"
+                                    )
+                        elif pending_docs:
+                            st.info(
+                                "Inspect the black **REDACTED** bars on the left to make sure your NIC and phone numbers are hidden, "
+                                "then click **2. Confirm & Send Redacted Copies to Gemini Vision**."
+                            )
 
         # TAB 3: Adaptive Output (Official .gov.lk Flat PDF Stamping or Paper-Only Counter Guide)
         elif form_type == "online_pdf" and len(tab_labels) >= 3 and active_tab == tab_labels[2]:

@@ -1,0 +1,166 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+:root {
+    --bg-canvas: #0A0A0A;
+    --bg-surface: #121212;
+    --bg-surface-hover: #181818;
+    --border-subtle: #242424;
+    --border-focus: #525252;
+    --text-primary: #F5F5F5;
+    --text-muted: #737373;
+    --accent-white: #FFFFFF;
+    --accent-green: #22C55E;
+    --accent-red: #EF4444;
+    --radius-md: 10px;
+    --radius-sm: 8px;
+}
+
+/* Global Canvas & Centered Focal Layout */
+.stApp {
+    background-color: var(--bg-canvas) !important;
+    color: var(--text-primary) !important;
+    font-family: 'Inter', sans-serif !important;
+}
+
+.block-container {
+    max-width: 860px !important;
+    padding-top: 2.5rem !important;
+    padding-bottom: 4rem !important;
+}
+
+/* Hide default Streamlit chrome */
+#MainMenu, footer, header[data-testid="stHeader"] {
+    visibility: hidden;
+    height: 0px;
+}
+
+/* Monospace Headings & Hero Typography */
+h1, h2, h3, .mono-title {
+    font-family: 'JetBrains Mono', monospace !important;
+    color: var(--text-primary) !important;
+    letter-spacing: -0.02em !important;
+    font-weight: 600 !important;
+}
+
+h1 {
+    font-size: 2.4rem !important;
+    text-align: center !important;
+    margin-bottom: 0.4rem !important;
+}
+
+/* Tiny Uppercase Tracked Micro-Labels (like "SOMEONE JUST SAID") */
+.micro-label {
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.72rem !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.15em !important;
+    color: var(--text-muted) !important;
+}
+
+/* Live Status Dot (like "● 2 online") */
+.status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: var(--accent-green);
+    margin-right: 6px;
+}
+
+/* Minimalist Cards / Containers */
+div[data-testid="stVerticalBlockBorderWrapper"],
+div[data-testid="stExpander"],
+.minimal-card {
+    background-color: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-md) !important;
+    padding: 1.1rem 1.25rem !important;
+    box-shadow: none !important;
+}
+
+/* Inputs & Textareas (matches the central "say something..." bar) */
+.stTextInput input,
+.stTextArea textarea,
+.stSelectbox div[data-baseweb="select"] > div {
+    background-color: var(--bg-surface) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-md) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.92rem !important;
+    transition: border-color 0.15s ease !important;
+}
+
+.stTextInput input:focus,
+.stTextArea textarea:focus {
+    border-color: var(--border-focus) !important;
+    box-shadow: none !important;
+}
+
+/* Primary Buttons (High-Contrast White on Black like active "send") */
+button[kind="primary"] {
+    background-color: var(--accent-white) !important;
+    color: var(--bg-canvas) !important;
+    border: 1px solid var(--accent-white) !important;
+    border-radius: var(--radius-sm) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-weight: 600 !important;
+    font-size: 0.85rem !important;
+    padding: 0.5rem 1.1rem !important;
+    transition: opacity 0.15s ease !important;
+}
+
+button[kind="primary"]:hover {
+    opacity: 0.88 !important;
+}
+
+/* Secondary / Ghost Buttons (matches "See the Wall ->") */
+button[kind="secondary"] {
+    background-color: var(--bg-surface) !important;
+    color: #D4D4D4 !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-sm) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.82rem !important;
+    transition: all 0.15s ease !important;
+}
+
+button[kind="secondary"]:hover {
+    background-color: var(--bg-surface-hover) !important;
+    border-color: var(--border-focus) !important;
+    color: var(--accent-white) !important;
+}
+
+/* Tabs */
+.stTabs [data-baseweb="tab-list"] {
+    gap: 8px;
+    border-bottom: 1px solid var(--border-subtle) !important;
+}
+
+.stTabs [data-baseweb="tab"] {
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.82rem !important;
+    color: var(--text-muted) !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0.6rem 0.9rem !important;
+}
+
+.stTabs [aria-selected="true"] {
+    color: var(--accent-white) !important;
+    border-bottom: 2px solid var(--accent-white) !important;
+}
+
+/* File Uploader */
+section[data-testid="stFileUploaderDropzone"] {
+    background-color: var(--bg-surface) !important;
+    border: 1px dashed var(--border-subtle) !important;
+    border-radius: var(--radius-md) !important;
+}
+
+/* Hairline Dividers */
+hr {
+    border-color: #1F1F1F !important;
+    margin: 1.5rem 0 !important;
+}
+
