@@ -6,6 +6,9 @@ DevFest Sri Lanka 2026 (Track 1: Government Digitalisation)
 
 from __future__ import annotations
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import datetime
 import json
 from typing import Any
 
@@ -16,10 +19,12 @@ from ai_engine import (
     analyze_citizen_request,
     generate_paper_form_guide,
     get_loaded_pdf_names,
+    transcribe_citizen_audio,
     verify_redacted_document,
 )
 from pdf_generator import (
     FORM_TEMPLATES,
+    fill_mta6_mta8_pdf,
     fill_nic_drp_form_pdf,
     fill_timber_cutting_permit_pdf,
     generate_application_pdf,
@@ -33,6 +38,152 @@ from pii_scrubber import (
 
 LOCAL_STORAGE_KEY = "sahanagov_saved_case"
 LANGUAGE_OPTIONS = ["Auto", "English", "Sinhala", "Tamil"]
+
+_RAW_MIC_HTML = """
+<div class="mic-bar">
+  <button id="btn-start" type="button" class="mic-btn primary">🎙️ Speak (Raw Mic — No Cutouts)</button>
+  <button id="btn-send" type="button" class="mic-btn send" hidden>⏹️ Send Voice</button>
+  <button id="btn-cancel" type="button" class="mic-btn cancel" hidden>✕ Cancel</button>
+  <span id="mic-status" class="mic-status">Best for casual Sinhala, Tamil, or mixed speech</span>
+</div>
+"""
+
+_RAW_MIC_CSS = """
+.mic-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  margin: 8px 0 12px 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.mic-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.mic-btn:hover { opacity: 0.9; }
+.mic-btn.primary { background: #0284c7; color: #ffffff; }
+.mic-btn.send { background: #dc2626; color: #ffffff; }
+.mic-btn.cancel { background: rgba(148, 163, 184, 0.22); color: inherit; }
+.mic-btn[hidden] { display: none; }
+.mic-status {
+  font-size: 0.82rem;
+  opacity: 0.82;
+}
+"""
+
+_RAW_MIC_JS = """
+export default function(component) {
+  const { parentElement, setTriggerValue } = component;
+  const startBtn = parentElement.querySelector('#btn-start');
+  const sendBtn = parentElement.querySelector('#btn-send');
+  const cancelBtn = parentElement.querySelector('#btn-cancel');
+  const statusEl = parentElement.querySelector('#mic-status');
+  if (!startBtn || startBtn.dataset.bound === '1') return;
+  startBtn.dataset.bound = '1';
+
+  let recorder = null;
+  let stream = null;
+  let chunks = [];
+  let timer = null;
+  let seconds = 0;
+
+  const stopTracks = () => {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = null;
+    }
+  };
+
+  const resetUI = (msg) => {
+    startBtn.hidden = false;
+    sendBtn.hidden = true;
+    cancelBtn.hidden = true;
+    statusEl.textContent = msg || 'Best for casual Sinhala, Tamil, or mixed speech';
+  };
+
+  startBtn.onclick = async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          noiseSuppression: false,
+          echoCancellation: false,
+          autoGainControl: false
+        }
+      });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      chunks = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.start(250);
+      seconds = 0;
+      startBtn.hidden = true;
+      sendBtn.hidden = false;
+      cancelBtn.hidden = false;
+      statusEl.textContent = '🔴 Recording (00:00) — speak naturally...';
+      timer = setInterval(() => {
+        seconds += 1;
+        const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
+        const ss = String(seconds % 60).padStart(2, '0');
+        statusEl.textContent = `🔴 Recording (${mm}:${ss}) — speak naturally...`;
+      }, 1000);
+    } catch (err) {
+      stopTracks();
+      resetUI('⚠️ Mic permission denied or unavailable.');
+    }
+  };
+
+  sendBtn.onclick = () => {
+    if (!recorder || recorder.state === 'inactive') return;
+    sendBtn.disabled = true;
+    statusEl.textContent = 'Sending audio...';
+    recorder.onstop = () => {
+      const actualMime = recorder.mimeType || 'audio/webm';
+      const blob = new Blob(chunks, { type: actualMime });
+      stopTracks();
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        sendBtn.disabled = false;
+        resetUI('Best for casual Sinhala, Tamil, or mixed speech');
+        setTriggerValue('audio_payload', { dataUrl: reader.result, mime: actualMime });
+      };
+      reader.readAsDataURL(blob);
+    };
+    recorder.stop();
+  };
+
+  cancelBtn.onclick = () => {
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.onstop = () => {};
+      recorder.stop();
+    }
+    chunks = [];
+    stopTracks();
+    resetUI('Cancelled — tap Speak to try again');
+  };
+}
+"""
+
+_RAW_MIC_COMPONENT = st.components.v2.component(
+    "sahanagov_raw_mic",
+    html=_RAW_MIC_HTML,
+    css=_RAW_MIC_CSS,
+    js=_RAW_MIC_JS,
+)
 
 st.set_page_config(
     page_title="SahanaGov — Zero-Rejection Government Assistant",
@@ -220,8 +371,18 @@ def _init_session_state() -> None:
         "last_audio_bytes": None,
         "last_audio_mime": "audio/wav",
         "checked_docs": {},
+        "ai_verified_doc_indices": [],
         "verified_docs": [],
-        "local_pii_ram": {"nics": [], "phones": []},
+        "local_pii_ram": {
+            "nics": [],
+            "phones": [],
+            "names": [],
+            "accounts": [],
+            "transferor_nic": "",
+            "transferee_nic": "",
+            "transferor_name": "",
+            "transferee_name": "",
+        },
         "extracted_fields": {},
         "pending_redacted_docs": [],
         "paper_form_guide": None,
@@ -247,16 +408,39 @@ def _run_analysis(
     audio_mime: str = "audio/wav",
 ) -> None:
     pref_lang = st.session_state.get("preferred_language", "Auto")
+    live_box = st.empty()
+    if audio_bytes:
+        with live_box.container():
+            st.audio(audio_bytes, format=audio_mime)
+            transcript_slot = st.empty()
+            transcript_slot.info("🎙️ **Listening and transcribing your voice recording...**")
+            st.button(
+                "⏹️ Stop & Re-record",
+                key="stop_during_analysis",
+                help="Wrong transcription? Click to cancel and try again.",
+            )
+
     with st.status("Preparing your personalized guidance...", expanded=True) as status:
         try:
+            transcript: str | None = None
             if audio_bytes:
-                st.write("🎙️ Listening and transcribing your voice recording...")
+                st.write("🎙️ Transcribing your voice recording...")
+                transcript = transcribe_citizen_audio(
+                    audio_bytes=audio_bytes,
+                    audio_mime_type=audio_mime,
+                )
+                if transcript:
+                    transcript_slot.info(f"🎙️ **Heard from voice:** {transcript}")
+                else:
+                    transcript_slot.warning("🎙️ Could not detect clear speech in the recording.")
+
             st.write("📚 Checking official Sri Lankan Acts, circulars, and Citizen Charters...")
             result = analyze_citizen_request(
                 user_text=user_text,
                 audio_bytes=audio_bytes,
                 audio_mime_type=audio_mime,
                 preferred_language=pref_lang,
+                precomputed_transcript=transcript,
             )
             st.write("📋 Building your office sequence and readiness checklist...")
             st.session_state["user_query"] = (user_text or "").strip() or result.get("voice_transcript", "")
@@ -264,11 +448,17 @@ def _run_analysis(
             st.session_state["last_audio_mime"] = audio_mime
             st.session_state["case_data"] = result
             st.session_state["checked_docs"] = {}
+            st.session_state["ai_verified_doc_indices"] = []
+            for k in list(st.session_state.keys()):
+                if k.startswith("chk_doc_"):
+                    del st.session_state[k]
             st.session_state["verified_docs"] = []
             st.session_state["extracted_fields"] = {}
             st.session_state["pending_redacted_docs"] = []
             st.session_state["paper_form_guide"] = None
             st.session_state["generated_pdf_bytes"] = None
+            st.session_state["active_tab"] = None
+            live_box.empty()
             status.update(label="Guidance ready!", state="complete", expanded=False)
         except Exception as exc:
             status.update(label="Could not complete analysis", state="error", expanded=True)
@@ -282,7 +472,12 @@ def _auto_tick_matching_doc(verified_doc_type: str, required_docs: list[str]) ->
     for idx, req in enumerate(required_docs):
         req_lower = req.lower()
         if any(w in req_lower for w in words):
-            st.session_state["checked_docs"][str(idx)] = True
+            key_str = str(idx)
+            st.session_state["checked_docs"][key_str] = True
+            st.session_state[f"chk_doc_{idx}"] = True
+            verified_indices = st.session_state.setdefault("ai_verified_doc_indices", [])
+            if key_str not in verified_indices:
+                verified_indices.append(key_str)
             break
 
 
@@ -393,13 +588,32 @@ with lang_col:
     )
     st.session_state["preferred_language"] = selected_lang
 
-demo_cols = st.columns(3)
+demo_cols = st.columns(4)
 if demo_cols[0].button("🧱 Boundary Wall Rule", use_container_width=True, help="UDA Section 57(2) Blind Wall law check"):
     _run_analysis(user_text="Can I build a boundary wall with windows facing my neighbor?")
 if demo_cols[1].button("🏪 Income Certificate", use_container_width=True, help="Paper-only GN → DS workflow"):
     _run_analysis(user_text="I run a small shop and need an income certificate from the Divisional Secretariat.")
 if demo_cols[2].button("🌳 Jackfruit Trees", use_container_width=True, help="Singlish full-stack demo with 2000 Amendment"):
     _run_analysis(user_text="Mage watte kos gas 4k kapanna ona geyak hadanna")
+if demo_cols[3].button("🚗 Vehicle Transfer (MTA 6/8)", use_container_width=True, help="DMT Motor Vehicle Ownership Transfer (MTA 6 & MTA 8)"):
+    _run_analysis(user_text="I just bought a used car and want to transfer ownership to my name.")
+
+raw_mic_event = _RAW_MIC_COMPONENT(key="raw_mic_recorder")
+raw_payload = (
+    raw_mic_event.get("audio_payload")
+    if hasattr(raw_mic_event, "get")
+    else getattr(raw_mic_event, "audio_payload", None)
+)
+if isinstance(raw_payload, dict) and raw_payload.get("dataUrl"):
+    data_url = raw_payload["dataUrl"]
+    if "," in data_url:
+        raw_audio_bytes = base64.b64decode(data_url.split(",", 1)[1])
+        raw_audio_mime = raw_payload.get("mime") or "audio/webm"
+        if raw_audio_bytes:
+            _run_analysis(
+                audio_bytes=raw_audio_bytes,
+                audio_mime=raw_audio_mime,
+            )
 
 # Unified Text + Mic Bar (always accessible at the bottom)
 prompt = st.chat_input(
@@ -507,30 +721,43 @@ if case_data:
             unsafe_allow_html=True,
         )
 
-        # Clean Tabbed Workspace
+        # Stateful Tabbed Workspace (persists across button clicks without jumping back to Tab 1)
         tab_labels = ["✅ Document Checklist", "🛡️ Verify Docs (PDPA-Safe)"]
         if form_type == "online_pdf":
             tab_labels.append("📄 Print-Ready PDF")
         elif form_type == "paper_only":
             tab_labels.append("📸 Blank Form Guide")
 
-        tabs = st.tabs(tab_labels)
+        if st.session_state.get("active_tab") not in tab_labels:
+            st.session_state["active_tab"] = tab_labels[0]
+
+        active_tab = st.segmented_control(
+            "Workspace",
+            options=tab_labels,
+            key="active_tab",
+            label_visibility="collapsed",
+            width="stretch",
+        )
+        if active_tab not in tab_labels:
+            active_tab = tab_labels[0]
 
         # TAB 1: Functional Readiness Checklist (Goal Gradient starts at 20%)
-        with tabs[0]:
+        if active_tab == tab_labels[0]:
             if required_docs:
                 total_docs = len(required_docs)
                 checked_count = 0
+                ai_verified_set = set(st.session_state.get("ai_verified_doc_indices", []))
                 for idx, doc_item in enumerate(required_docs):
-                    default_checked = bool(st.session_state["checked_docs"].get(str(idx), False))
-                    if default_checked:
-                        st.session_state[f"chk_doc_{idx}"] = True
+                    chk_key = f"chk_doc_{idx}"
+                    if chk_key not in st.session_state:
+                        st.session_state[chk_key] = bool(st.session_state["checked_docs"].get(str(idx), False))
                     is_checked = st.checkbox(
                         doc_item,
-                        value=default_checked,
-                        key=f"chk_doc_{idx}",
+                        key=chk_key,
                     )
                     st.session_state["checked_docs"][str(idx)] = is_checked
+                    if str(idx) in ai_verified_set:
+                        st.caption("↳ ✅ Auto-checked because our AI verified this document as valid (you can uncheck anytime).")
                     if is_checked:
                         checked_count += 1
 
@@ -557,7 +784,7 @@ if case_data:
                 st.info("No supporting documents required for this step.")
 
         # TAB 2: Multi-File (Up to 5) + Multi-Page PDF Picker + Two-Step Privacy Gate
-        with tabs[1]:
+        elif active_tab == tab_labels[1]:
             MAX_VERIFY_FILES = 5
             st.caption(
                 f"Upload up to **{MAX_VERIFY_FILES} supporting documents** at once (deed, house plan, NIC, business registration). "
@@ -620,6 +847,24 @@ if case_data:
                             for phone in detected_pii.get("phones", []):
                                 if phone not in st.session_state["local_pii_ram"]["phones"]:
                                     st.session_state["local_pii_ram"]["phones"].append(phone)
+                            for name_val in detected_pii.get("names", []):
+                                if name_val not in st.session_state["local_pii_ram"].setdefault("names", []):
+                                    st.session_state["local_pii_ram"]["names"].append(name_val)
+
+                            # Tag Transferor vs. Transferee NIC/Name in local RAM by document role
+                            fname_low = up_file.name.lower()
+                            doc_nics = detected_pii.get("nics", [])
+                            doc_names = detected_pii.get("names", [])
+                            if any(k in fname_low for k in ("cr", "seller", "transferor", "registration")):
+                                if doc_nics:
+                                    st.session_state["local_pii_ram"]["transferor_nic"] = doc_nics[0]
+                                if doc_names:
+                                    st.session_state["local_pii_ram"]["transferor_name"] = doc_names[0]
+                            elif any(k in fname_low for k in ("buyer", "transferee", "nic")):
+                                if doc_nics:
+                                    st.session_state["local_pii_ram"]["transferee_nic"] = doc_nics[0]
+                                if doc_names:
+                                    st.session_state["local_pii_ram"]["transferee_name"] = doc_names[0]
 
                             masked_batch.append(
                                 {
@@ -631,6 +876,7 @@ if case_data:
                             )
 
                         st.session_state["pending_redacted_docs"] = masked_batch
+                        st.session_state["verified_docs"] = []
                         total_masked = sum(item["redacted_count"] for item in masked_batch)
                         mask_status.update(
                             label=f"Local PII masking complete ({total_masked} region(s) blacked out) — nothing sent to cloud yet!",
@@ -679,18 +925,23 @@ if case_data:
                                     expanded=True,
                                 ) as v_status:
                                     try:
-                                        for item in pending_docs:
-                                            if item.get("sent_to_ai"):
-                                                continue
-                                            st.write(f"Checking redacted copy of `{item['source']}`...")
-                                            verification = verify_redacted_document(
-                                                redacted_image_bytes=item["redacted_bytes"],
+                                        to_verify = [it for it in pending_docs if not it.get("sent_to_ai")]
+                                        st.write(f"Checking {len(to_verify)} redacted document(s) in parallel...")
+
+                                        def _verify_one(doc_item: dict[str, Any]) -> dict[str, Any]:
+                                            res = verify_redacted_document(
+                                                redacted_image_bytes=doc_item["redacted_bytes"],
                                                 required_documents_list=required_docs,
                                                 service_name=service_name,
                                                 user_language=output_lang,
                                             )
-                                            verification["source_file"] = item["source"]
-                                            st.session_state["verified_docs"].append(verification)
+                                            res["source_file"] = doc_item["source"]
+                                            return res
+
+                                        with ThreadPoolExecutor(max_workers=min(5, max(1, len(to_verify)))) as pool:
+                                            batch_verified = list(pool.map(_verify_one, to_verify))
+
+                                        for item, verification in zip(to_verify, batch_verified):
                                             new_fields = verification.get("extracted_fields") or {}
                                             for fk, fv in new_fields.items():
                                                 if isinstance(fv, str) and fv.strip():
@@ -701,6 +952,7 @@ if case_data:
                                                     verification.get("document_type", ""),
                                                     required_docs,
                                                 )
+                                        st.session_state["verified_docs"] = batch_verified
                                         v_status.update(label="Verification complete!", state="complete", expanded=False)
                                         st.rerun()
                                     except Exception as exc:
@@ -728,8 +980,7 @@ if case_data:
                         )
 
         # TAB 3: Adaptive Output (Official .gov.lk Flat PDF Stamping or Paper-Only Counter Guide)
-        if form_type == "online_pdf" and len(tabs) >= 3:
-            with tabs[2]:
+        elif form_type == "online_pdf" and len(tab_labels) >= 3 and active_tab == tab_labels[2]:
                 template_id = case_data.get("form_template_id", "generic")
                 svc_lower = service_name.lower()
                 if template_id == "generic" and any(k in svc_lower for k in ("nic", "identity card", "හැඳුනුම්පත", "அடையாள")):
@@ -738,6 +989,10 @@ if case_data:
                     k in svc_lower for k in ("jack", "jak", "kos", "tree", "timber", "felling", "කොස්", "ගස්", "மரம்")
                 ):
                     template_id = "timber_cutting_permit"
+                elif template_id == "generic" and any(
+                    k in svc_lower for k in ("vehicle", "motor", "transfer", "mta", "car", "ownership", "වාහන", "வாகன")
+                ):
+                    template_id = "mta6_mta8"
 
                 official_form_path = get_official_form_path(template_id)
                 ext = st.session_state.get("extracted_fields", {})
@@ -890,6 +1145,125 @@ if case_data:
                             label="⬇️ Download Official Filled DRP Form B (Flat PDF)",
                             data=st.session_state["generated_pdf_bytes"],
                             file_name=st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf"),
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
+                elif template_id == "mta6_mta8" and official_form_path:
+                    meta = FORM_TEMPLATES["mta6_mta8"]
+                    st.markdown(
+                        f'<span class="pdpa-badge">📄 Official Backend Form Loaded: {meta["title"]}</span>',
+                        unsafe_allow_html=True,
+                    )
+
+                    ram = st.session_state.get("local_pii_ram", {})
+                    ram_nics = ram.get("nics") or []
+                    default_transferor_nic = ram.get("transferor_nic") or (ram_nics[0] if len(ram_nics) >= 2 else "")
+                    default_transferee_nic = ram.get("transferee_nic") or (ram_nics[1] if len(ram_nics) >= 2 else (ram_nics[0] if ram_nics else ""))
+
+                    prefill_mta = {
+                        "vehicle_no": ext.get("vehicle_no", ""),
+                        "vehicle_purpose": ext.get("vehicle_purpose", ""),
+                        "licensing_authority": ext.get("licensing_authority", ""),
+                        "date_of_transfer": ext.get("date_of_transfer") or datetime.date.today().strftime("%Y-%m-%d"),
+                        "transferor_name": ext.get("transferor_name") or ram.get("transferor_name", ""),
+                        "transferor_nic": default_transferor_nic,
+                        "transferor_address": ext.get("transferor_address", ""),
+                        "transferee_name": ext.get("transferee_name") or ram.get("transferee_name", ""),
+                        "transferee_nic": default_transferee_nic,
+                        "transferee_address": ext.get("transferee_address", ""),
+                        "transferee_city": ext.get("transferee_city") or ext.get("city", ""),
+                        "divisional_secretariat": ext.get("divisional_secretariat") or ext.get("ds_division", ""),
+                        "district": ext.get("district", ""),
+                    }
+                    filled_count = sum(1 for v in prefill_mta.values() if str(v).strip())
+                    total_count = len(prefill_mta)
+                    st.info(
+                        f"✨ **{filled_count}/{total_count} fields auto-filled** from your uploaded documents — "
+                        "NICs merged strictly from local RAM without cloud exposure."
+                    )
+
+                    with st.expander("👀 Preview Official Blank DMT Form (Page 1)"):
+                        blank_preview = render_upload_to_jpeg_bytes(
+                            official_form_path.read_bytes(),
+                            filename=official_form_path.name,
+                            page_index=0,
+                        )
+                        st.image(blank_preview, caption=meta["title"], use_container_width=True)
+
+                    with st.form("mta6_mta8_official_form"):
+                        st.markdown("**1. Vehicle & Transfer Details**")
+                        v1, v2 = st.columns(2)
+                        with v1:
+                            vehicle_no = st.text_input("Vehicle Registration No", value=prefill_mta["vehicle_no"], placeholder="e.g. WP CAB-4521")
+                            licensing_authority = st.text_input("Licensing Authority", value=prefill_mta["licensing_authority"])
+                        with v2:
+                            vehicle_purpose = st.text_input("Vehicle Purpose (Private / Commercial)", value=prefill_mta["vehicle_purpose"] or "Private")
+                            date_of_transfer = st.text_input("Date of Transfer (YYYY-MM-DD)", value=prefill_mta["date_of_transfer"])
+
+                        st.markdown("**2. Transferor / Seller (Form MTA 6)**")
+                        s1, s2 = st.columns(2)
+                        with s1:
+                            transferor_name = st.text_input("Transferor Full Name", value=prefill_mta["transferor_name"])
+                        with s2:
+                            transferor_nic = st.text_input("Transferor NIC (Merged Locally)", value=prefill_mta["transferor_nic"])
+                        transferor_address = st.text_input("Transferor Address", value=prefill_mta["transferor_address"])
+
+                        st.markdown("**3. Transferee / Buyer (Form MTA 8)**")
+                        b1, b2 = st.columns(2)
+                        with b1:
+                            transferee_name = st.text_input("Transferee Full Name", value=prefill_mta["transferee_name"])
+                            transferee_address = st.text_input("Transferee Address", value=prefill_mta["transferee_address"])
+                            divisional_secretariat = st.text_input("Divisional Secretariat", value=prefill_mta["divisional_secretariat"])
+                        with b2:
+                            transferee_nic = st.text_input("Transferee NIC (Merged Locally)", value=prefill_mta["transferee_nic"])
+                            transferee_city = st.text_input("Transferee City / Town", value=prefill_mta["transferee_city"])
+                            district = st.text_input("District", value=prefill_mta["district"])
+
+                        submitted_mta = st.form_submit_button(
+                            "📄 Generate Print-Ready MTA 6 & MTA 8 Packet (PDF)",
+                            type="primary",
+                            use_container_width=True,
+                        )
+
+                    if submitted_mta:
+                        mta_details = {
+                            "vehicle_no": vehicle_no,
+                            "vehicle_purpose": vehicle_purpose,
+                            "licensing_authority": licensing_authority,
+                            "date_of_transfer": date_of_transfer,
+                            "transferor_name": transferor_name,
+                            "transferor_nic": transferor_nic,
+                            "transferor_address": transferor_address,
+                            "transferee_name": transferee_name,
+                            "transferee_nic": transferee_nic,
+                            "transferee_address": transferee_address,
+                            "transferee_city": transferee_city,
+                            "divisional_secretariat": divisional_secretariat,
+                            "district": district,
+                        }
+                        st.session_state["generated_pdf_bytes"] = fill_mta6_mta8_pdf(mta_details)
+                        st.session_state["generated_pdf_name"] = "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"
+
+                    if st.session_state.get("generated_pdf_bytes"):
+                        st.success("Official DMT Form MTA 6 & MTA 8 stamped as a flat, print-ready PDF!")
+                        with st.expander("👀 Preview Your Filled Official Form (MTA 6 & MTA 8)", expanded=True):
+                            m_col1, m_col2 = st.columns(2)
+                            with m_col1:
+                                st.image(
+                                    render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "mta6_mta8.pdf", page_index=0),
+                                    caption="Page 1 — Form MTA 6 (Filled)",
+                                    use_container_width=True,
+                                )
+                            with m_col2:
+                                st.image(
+                                    render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "mta6_mta8.pdf", page_index=2),
+                                    caption="Page 3 — Form MTA 8 (Filled)",
+                                    use_container_width=True,
+                                )
+                        st.download_button(
+                            label="⬇️ Download Print-Ready MTA 6 & MTA 8 Packet (PDF)",
+                            data=st.session_state["generated_pdf_bytes"],
+                            file_name=st.session_state.get("generated_pdf_name", "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"),
                             mime="application/pdf",
                             use_container_width=True,
                         )
@@ -1153,8 +1527,7 @@ if case_data:
                             use_container_width=True,
                         )
 
-        elif form_type == "paper_only" and len(tabs) >= 3:
-            with tabs[2]:
+        elif form_type == "paper_only" and len(tab_labels) >= 3 and active_tab == tab_labels[2]:
                 st.caption(
                     "At the counter? Upload a photo or PDF of the blank physical form (no personal info) "
                     "to get a numbered box-by-box cheat sheet."

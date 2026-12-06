@@ -32,6 +32,28 @@ NEW_NIC_PATTERN = re.compile(
 SL_PHONE_PATTERN = re.compile(
     r"(?<!\d)(?:\+?94|0094|0)[\s\-./(]*(?:7\d|[1-9]\d)[\s\-./)]*(?:\d[\s\-./]*){7}(?!\d)"
 )
+ACCOUNT_NO_PATTERN = re.compile(
+    r"(?<!\d)\d{3,6}[\s\-]\d{3,6}[\s\-]\d{3,6}(?:[\s\-]\d{2,6})?(?!\d)"
+)
+
+_NAME_LABEL_PATTERN = re.compile(
+    r"^(?:full\s*name|owner(?:'s)?\s*name|applicant(?:'s)?\s*name|account\s*(?:holder|name)|"
+    r"name|owner|transferee|customer\s*name)\s*[:\-]?\s*$",
+    re.IGNORECASE,
+)
+_NAME_INLINE_PATTERN = re.compile(
+    r"^(?:full\s*name|owner(?:'s)?\s*name|applicant(?:'s)?\s*name|account\s*(?:holder|name)|"
+    r"name|owner|transferee|customer\s*name)\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
+_ACCOUNT_LABEL_PATTERN = re.compile(
+    r"^(?:account\s*(?:no|number|#)|a/c\s*(?:no|number)?|acc\s*(?:no|number)?)\s*[:\-]?\s*$",
+    re.IGNORECASE,
+)
+_ACCOUNT_INLINE_PATTERN = re.compile(
+    r"^(?:account\s*(?:no|number|#)|a/c\s*(?:no|number)?|acc\s*(?:no|number)?)\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
 
 
 def get_ocr_reader() -> easyocr.Reader:
@@ -225,6 +247,8 @@ def redact_pii_locally(
 
     detected_nics: list[str] = []
     detected_phones: list[str] = []
+    detected_accounts: list[str] = []
+    detected_names: list[str] = []
     rects_to_mask: list[tuple[int, int, int, int]] = []
 
     img_w, img_h = redacted_image.size
@@ -286,6 +310,86 @@ def redact_pii_locally(
                     _add_rect(ux0, uy0, ux1, uy1)
                     break
 
+        # Pass 3: standalone grouped account numbers (e.g. 0045-8821-9012)
+        for idx, (rect, text) in enumerate(line):
+            if idx in matched_indices:
+                continue
+            for acc in ACCOUNT_NO_PATTERN.findall(text):
+                clean_acc = acc.strip()
+                if clean_acc and clean_acc not in detected_accounts:
+                    detected_accounts.append(clean_acc)
+                matched_indices.add(idx)
+                _add_rect(*rect)
+
+    # Pass 4: label-based redaction for User/Owner/Account Names & Account Numbers
+    # Handles both same-line ("Owner: K. L. G. Kamal Perera") and stacked ("Name:\nK. L. G. Kamal Perera")
+    for line_idx, line in enumerate(lines):
+        if not line:
+            continue
+        first_text = line[0][1].strip()
+        full_line_text = " ".join(it[1].strip() for it in line).strip()
+
+        # Case A: Single-token or prefix label with value in remaining boxes on the same line
+        if len(line) >= 2 and (
+            _NAME_LABEL_PATTERN.match(first_text) or _ACCOUNT_LABEL_PATTERN.match(first_text)
+        ):
+            is_acc = bool(_ACCOUNT_LABEL_PATTERN.match(first_text))
+            val_items = line[1:]
+            val_text = " ".join(it[1].strip() for it in val_items).strip()
+            if val_text:
+                target_list = detected_accounts if is_acc else detected_names
+                if val_text not in target_list:
+                    target_list.append(val_text)
+                ux0 = min(it[0][0] for it in val_items)
+                uy0 = min(it[0][1] for it in val_items)
+                ux1 = max(it[0][2] for it in val_items)
+                uy1 = max(it[0][3] for it in val_items)
+                _add_rect(ux0, uy0, ux1, uy1)
+            continue
+
+        # Case B: OCR merged "Label: Value" into one box (or across the whole line)
+        m_name = _NAME_INLINE_PATTERN.match(full_line_text)
+        m_acc = _ACCOUNT_INLINE_PATTERN.match(full_line_text)
+        if m_name or m_acc:
+            val_text = (m_acc or m_name).group(1).strip()
+            if val_text:
+                target_list = detected_accounts if m_acc else detected_names
+                if val_text not in target_list:
+                    target_list.append(val_text)
+                if len(line) >= 2:
+                    val_items = line[1:]
+                else:
+                    # Mask the right portion of the single merged box after the colon
+                    bx0, by0, bx1, by1 = line[0][0]
+                    colon_pos = full_line_text.find(":")
+                    ratio = (colon_pos + 1) / max(1, len(full_line_text)) if colon_pos != -1 else 0.35
+                    split_x = bx0 + (bx1 - bx0) * min(0.6, max(0.2, ratio))
+                    _add_rect(split_x, by0, bx1, by1)
+                    continue
+                ux0 = min(it[0][0] for it in val_items)
+                uy0 = min(it[0][1] for it in val_items)
+                ux1 = max(it[0][2] for it in val_items)
+                uy1 = max(it[0][3] for it in val_items)
+                _add_rect(ux0, uy0, ux1, uy1)
+            continue
+
+        # Case C: Label alone on this line, value on the very next line (e.g. NIC card layout)
+        if (
+            _NAME_LABEL_PATTERN.match(full_line_text) or _ACCOUNT_LABEL_PATTERN.match(full_line_text)
+        ) and line_idx + 1 < len(lines):
+            is_acc = bool(_ACCOUNT_LABEL_PATTERN.match(full_line_text))
+            next_line = lines[line_idx + 1]
+            next_text = " ".join(it[1].strip() for it in next_line).strip()
+            if next_text and not _NAME_LABEL_PATTERN.match(next_text) and not _ACCOUNT_LABEL_PATTERN.match(next_text):
+                target_list = detected_accounts if is_acc else detected_names
+                if next_text not in target_list:
+                    target_list.append(next_text)
+                ux0 = min(it[0][0] for it in next_line)
+                uy0 = min(it[0][1] for it in next_line)
+                ux1 = max(it[0][2] for it in next_line)
+                uy1 = max(it[0][3] for it in next_line)
+                _add_rect(ux0, uy0, ux1, uy1)
+
     draw = ImageDraw.Draw(redacted_image)
     for rect in rects_to_mask:
         _draw_redaction_bar(draw, rect)
@@ -297,6 +401,8 @@ def redact_pii_locally(
     detected_pii = {
         "nics": detected_nics,
         "phones": detected_phones,
+        "accounts": detected_accounts,
+        "names": detected_names,
         "redacted_count": len(rects_to_mask),
     }
     return redacted_bytes, detected_pii
