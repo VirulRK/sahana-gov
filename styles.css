@@ -1,13 +1,13 @@
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Sinhala:wght@400;600;700&family=Noto+Sans+Tamil:wght@400;600;700&family=Open+Sans:wght@400;600;700&display=swap');
 
 :root {
-    /* LifeSG FDS Palette */
-    --fds-primary: #1768BE;
-    --fds-primary-hover: #004D9F;
-    --fds-primary-subtle: #3C91EC;
-    --fds-primary-border-hover: #CFE1FE;
-    --fds-primary-bg-hover: #E8F0FE;
-    --fds-primary-bg-subtlest: #F7F9FF;
+    /* LifeSG FDS Palette — Light Blue Primary */
+    --fds-primary: #3B9EFF;
+    --fds-primary-hover: #2188F3;
+    --fds-primary-subtle: #60B2FF;
+    --fds-primary-border-hover: #BAE0FF;
+    --fds-primary-bg-hover: #EBF5FF;
+    --fds-primary-bg-subtlest: #F5FAFF;
 
     --fds-brand: #BF3431;
     --fds-brand-subtlest: #FFF6F4;
@@ -137,9 +137,9 @@
     background: linear-gradient(165.09deg, rgba(243, 237, 255, 0.14), rgba(253, 242, 224, 0.68) 55.3%, rgba(255, 216, 216, 0.38) 81.01%), #FFFFFF;
     border: 1px solid var(--fds-border);
     border-radius: var(--fds-radius-xl);
-    padding: 2.5rem 2rem 2rem 2rem;
+    padding: 1.75rem 2rem !important;
     margin-top: 1.25rem;
-    margin-bottom: 1.75rem;
+    margin-bottom: 1.5rem;
     text-align: center;
 }
 
@@ -150,7 +150,7 @@
     letter-spacing: -0.02rem !important;
     font-weight: 700 !important;
     color: var(--fds-text) !important;
-    margin: 0 auto 0.65rem auto !important;
+    margin: 0 auto !important;
     max-width: 42rem;
 }
 
@@ -203,6 +203,16 @@ div[data-testid="stVerticalBlockBorderWrapper"]:hover {
     font-size: 0.98rem !important;
     padding: 0.6rem 0.85rem !important;
     transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+/* Prevent typing into dropdown selectboxes — toggle from list only */
+.stSelectbox div[data-baseweb="select"] {
+    cursor: pointer !important;
+    user-select: none !important;
+}
+.stSelectbox div[data-baseweb="select"] input {
+    caret-color: transparent !important;
+    pointer-events: none !important;
 }
 
 .stTextInput input:focus,
@@ -258,6 +268,15 @@ button[kind="secondary"]:hover {
 
 button[kind="secondary"]:active {
     transform: scale(0.985) !important;
+}
+
+/* Compact Popover Dropdown Trigger (Reply Language) */
+div[data-testid="stPopover"] > button {
+    min-height: 2.1rem !important;
+    height: 2.1rem !important;
+    padding: 0.2rem 0.75rem !important;
+    font-size: 0.85rem !important;
+    border-radius: 8px !important;
 }
 
 /* Tabs (Clean Underline Indicator like LifeSG Navbar) */
@@ -317,12 +336,21 @@ section[data-testid="stFileUploaderDropzone"] {
 .fds-pill-success { background: var(--fds-success-bg); color: var(--fds-success-text); border-color: var(--fds-success-border); }
 .fds-pill-error   { background: var(--fds-error-bg); color: var(--fds-error-text); border-color: var(--fds-error-border); }
 
+/* Service Card Title Alignment */
+.service-card-title {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--fds-text);
+    min-height: 1.5rem;
+    line-height: 1.35;
+}
+
 /* Vertical Numbered Timeline Stepper (for Office Sequence) */
 .fds-timeline {
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    margin: 0.75rem 0;
+    gap: 0.9rem;
+    margin: 0.15rem 0 0.25rem 0;
 }
 .fds-timeline-item {
     display: flex;
@@ -342,4 +370,72 @@ section[data-testid="stFileUploaderDropzone"] {
     justify-content: center;
     flex-shrink: 0;
     margin-top: 0.15rem;
+}
+
+/* Full-Width Sri Lankan Graphical Landing Footer */
+.sl-footer-banner {
+    position: relative;
+    width: 100%;
+    margin-top: 2rem;
+    border-radius: var(--fds-radius-xl);
+    border: 1px solid #CFE3FA;
+    background: linear-gradient(180deg, #FFFFFF 0%, #F2F8FF 52%, #E1F0FF 100%);
+    overflow: hidden;
+    box-shadow: 0 4px 18px rgba(59, 158, 255, 0.08);
+    animation: fadeSlideUp 0.35s ease-out both;
+}
+.sl-footer-text-overlay {
+    text-align: center;
+    padding: 2.1rem 1.5rem 0.65rem 1.5rem;
+    position: relative;
+    z-index: 2;
+}
+.sl-footer-title {
+    font-family: 'Open Sans', 'Noto Sans Sinhala', 'Noto Sans Tamil', sans-serif !important;
+    font-size: clamp(1.75rem, 1.3rem + 1.8vw, 2.75rem) !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.14em !important;
+    color: #1E293B !important;
+    margin: 0 !important;
+    line-height: 1.15 !important;
+    text-transform: uppercase;
+}
+.sl-footer-title span {
+    color: #3B9EFF;
+}
+.sl-footer-sub {
+    font-size: 0.86rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: #64748B;
+    margin-top: 0.45rem;
+    text-transform: uppercase;
+}
+.sl-footer-art {
+    width: 100%;
+    display: block;
+    line-height: 0;
+}
+.sl-footer-art svg {
+    width: 100%;
+    height: auto;
+    display: block;
+}
+
+/* Full-Width Image Footer Banner */
+.sl-footer-img-banner {
+    width: 100%;
+    margin-top: 2rem;
+    border-radius: var(--fds-radius-xl);
+    overflow: hidden;
+    border: 1px solid var(--fds-border);
+    box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
+    animation: fadeSlideUp 0.35s ease-out both;
+    line-height: 0;
+}
+.sl-footer-img-banner img {
+    width: 100%;
+    height: auto;
+    display: block;
+    object-fit: cover;
 }
