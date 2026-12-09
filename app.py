@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime
 import html
 import json
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -39,63 +40,190 @@ from pii_scrubber import (
 LOCAL_STORAGE_KEY = "sahanagov_saved_case"
 LANGUAGE_OPTIONS = ["Auto", "English", "Sinhala", "Tamil"]
 
-_RAW_MIC_HTML = """
-<div class="mic-bar">
-  <button id="btn-start" type="button" class="mic-btn primary">🎙️ Speak Your Request</button>
-  <button id="btn-send" type="button" class="mic-btn send" hidden>⏹️ Send Voice</button>
-  <button id="btn-cancel" type="button" class="mic-btn cancel" hidden>✕ Cancel</button>
-  <span id="mic-status" class="mic-status">Speak naturally in Sinhala, Tamil, or English</span>
+_UNIFIED_ASK_HTML = """
+<div class="composer-wrap">
+  <div class="composer-bar" id="composer-bar">
+    <input
+      id="ask-input"
+      type="text"
+      class="composer-input"
+      placeholder="Ask a question or tap the mic to speak..."
+      autocomplete="off"
+    />
+    <span id="rec-indicator" class="rec-indicator" hidden>
+      <span class="rec-dot"></span>
+      <span id="rec-timer">Recording 00:00</span>
+    </span>
+    <div class="composer-actions">
+      <button id="btn-cancel" type="button" class="icon-btn cancel-btn" title="Cancel recording" aria-label="Cancel recording" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+      <button id="btn-mic" type="button" class="icon-btn mic-btn" title="Speak your request" aria-label="Speak your request">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" y1="19" x2="12" y2="22"></line>
+        </svg>
+      </button>
+      <button id="btn-send" type="button" class="icon-btn send-btn" title="Send" aria-label="Send">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="12 5 19 12 12 19"></polyline>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div id="composer-hint" class="composer-hint" hidden></div>
 </div>
 """
 
-_RAW_MIC_CSS = """
-.mic-bar {
+_UNIFIED_ASK_CSS = """
+.composer-wrap {
+  font-family: 'Open Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  margin: 0;
+}
+.composer-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: #F7F9FF;
-  border: 1px solid #CFE1FE;
-  margin: 6px 0 2px 0;
-  font-family: 'Open Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  border: 1.5px solid #CBD5E1;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.composer-bar:focus-within {
+  border-color: #3B9EFF;
+  box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.18);
+}
+.composer-bar.recording {
+  border-color: #3B9EFF;
+  background: #F5FAFF;
+}
+.composer-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 0.96rem;
+  color: #1E293B;
+  padding: 8px 4px;
+  min-width: 0;
+}
+.composer-input::placeholder {
+  color: #94A3B8;
+}
+.composer-input[hidden] {
+  display: none;
+}
+.rec-indicator {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #1E293B;
+  padding: 8px 4px;
+}
+.rec-indicator[hidden] {
+  display: none;
+}
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #EF4444;
+  display: inline-block;
+  animation: recPulse 1.2s ease-in-out infinite;
+}
+@keyframes recPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.25); }
+}
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.icon-btn[hidden] {
+  display: none;
 }
 .mic-btn {
-  border: none;
-  border-radius: 6px;
-  padding: 8px 14px;
-  font-size: 0.88rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
+  background: #EBF5FF;
+  color: #3B9EFF;
 }
-.mic-btn.primary { background: #1768BE; color: #FFFFFF; }
-.mic-btn.primary:hover { background: #004D9F; }
-.mic-btn.send { background: #CB2213; color: #FFFFFF; }
-.mic-btn.cancel { background: #EDEFEF; color: #282828; }
-.mic-btn[hidden] { display: none; }
-.mic-status {
-  font-size: 0.84rem;
-  color: #686868;
+.mic-btn:hover {
+  background: #D6EBFF;
+  color: #2188F3;
+}
+.send-btn {
+  background: #3B9EFF;
+  color: #FFFFFF;
+}
+.send-btn:hover {
+  background: #2188F3;
+  transform: translateY(-1px);
+}
+.send-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.cancel-btn {
+  background: #F1F5F9;
+  color: #475569;
+}
+.cancel-btn:hover {
+  background: #E2E8F0;
+  color: #1E293B;
+}
+.composer-hint {
+  font-size: 0.80rem;
+  color: #64748B;
+  margin-top: 6px;
+  padding-left: 14px;
+}
+.composer-hint[hidden] {
+  display: none;
 }
 """
 
-_RAW_MIC_JS = """
+_UNIFIED_ASK_JS = """
 export default function(component) {
   const { parentElement, setTriggerValue } = component;
-  const startBtn = parentElement.querySelector('#btn-start');
+  const barEl = parentElement.querySelector('#composer-bar');
+  const inputEl = parentElement.querySelector('#ask-input');
+  const recIndicator = parentElement.querySelector('#rec-indicator');
+  const recTimer = parentElement.querySelector('#rec-timer');
+  const micBtn = parentElement.querySelector('#btn-mic');
   const sendBtn = parentElement.querySelector('#btn-send');
   const cancelBtn = parentElement.querySelector('#btn-cancel');
-  const statusEl = parentElement.querySelector('#mic-status');
-  if (!startBtn || startBtn.dataset.bound === '1') return;
-  startBtn.dataset.bound = '1';
+  const hintEl = parentElement.querySelector('#composer-hint');
+  if (!barEl || barEl.dataset.bound === '1') return;
+  barEl.dataset.bound = '1';
 
   let recorder = null;
   let stream = null;
   let chunks = [];
   let timer = null;
   let seconds = 0;
+  let isRecording = false;
 
   const stopTracks = () => {
     if (timer) { clearInterval(timer); timer = null; }
@@ -105,15 +233,49 @@ export default function(component) {
     }
   };
 
-  const resetUI = (msg) => {
-    startBtn.hidden = false;
-    sendBtn.hidden = true;
-    cancelBtn.hidden = true;
-    statusEl.textContent = msg || 'Speak naturally in Sinhala, Tamil, or English';
+  const showHint = (msg) => {
+    if (msg) {
+      hintEl.textContent = msg;
+      hintEl.hidden = false;
+    } else {
+      hintEl.textContent = '';
+      hintEl.hidden = true;
+    }
   };
 
-  startBtn.onclick = async () => {
+  const resetUI = (msg) => {
+    isRecording = false;
+    barEl.classList.remove('recording');
+    inputEl.hidden = false;
+    recIndicator.hidden = true;
+    micBtn.hidden = false;
+    cancelBtn.hidden = true;
+    sendBtn.disabled = false;
+    sendBtn.title = 'Send';
+    showHint(msg || '');
+  };
+
+  const submitText = () => {
+    const text = (inputEl.value || '').trim();
+    if (!text) {
+      inputEl.focus();
+      return;
+    }
+    inputEl.value = '';
+    showHint('');
+    setTriggerValue('ask_payload', { type: 'text', text });
+  };
+
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitText();
+    }
+  });
+
+  micBtn.onclick = async () => {
     try {
+      showHint('');
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           noiseSuppression: false,
@@ -130,40 +292,46 @@ export default function(component) {
         if (e.data && e.data.size > 0) chunks.push(e.data);
       };
       recorder.start(250);
+      isRecording = true;
       seconds = 0;
-      startBtn.hidden = true;
-      sendBtn.hidden = false;
+      barEl.classList.add('recording');
+      inputEl.hidden = true;
+      recIndicator.hidden = false;
+      micBtn.hidden = true;
       cancelBtn.hidden = false;
-      statusEl.textContent = '🔴 Recording (00:00) — speak naturally...';
+      sendBtn.title = 'Send voice';
+      recTimer.textContent = 'Recording 00:00 — tap arrow to send';
       timer = setInterval(() => {
         seconds += 1;
         const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
         const ss = String(seconds % 60).padStart(2, '0');
-        statusEl.textContent = `🔴 Recording (${mm}:${ss}) — speak naturally...`;
+        recTimer.textContent = `Recording ${mm}:${ss} — tap arrow to send`;
       }, 1000);
     } catch (err) {
       stopTracks();
-      resetUI('⚠️ Microphone permission denied or unavailable.');
+      resetUI('Microphone permission denied or unavailable.');
     }
   };
 
   sendBtn.onclick = () => {
-    if (!recorder || recorder.state === 'inactive') return;
-    sendBtn.disabled = true;
-    statusEl.textContent = 'Sending audio...';
-    recorder.onstop = () => {
-      const actualMime = recorder.mimeType || 'audio/webm';
-      const blob = new Blob(chunks, { type: actualMime });
-      stopTracks();
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        sendBtn.disabled = false;
-        resetUI('Speak naturally in Sinhala, Tamil, or English');
-        setTriggerValue('audio_payload', { dataUrl: reader.result, mime: actualMime });
+    if (isRecording && recorder && recorder.state !== 'inactive') {
+      sendBtn.disabled = true;
+      recTimer.textContent = 'Sending voice...';
+      recorder.onstop = () => {
+        const actualMime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunks, { type: actualMime });
+        stopTracks();
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          resetUI('');
+          setTriggerValue('ask_payload', { type: 'audio', dataUrl: reader.result, mime: actualMime });
+        };
+        reader.readAsDataURL(blob);
       };
-      reader.readAsDataURL(blob);
-    };
-    recorder.stop();
+      recorder.stop();
+    } else {
+      submitText();
+    }
   };
 
   cancelBtn.onclick = () => {
@@ -173,21 +341,21 @@ export default function(component) {
     }
     chunks = [];
     stopTracks();
-    resetUI('Cancelled — tap Speak to try again');
+    resetUI('Recording cancelled.');
   };
 }
 """
 
-_RAW_MIC_COMPONENT = st.components.v2.component(
-    "sahanagov_raw_mic",
-    html=_RAW_MIC_HTML,
-    css=_RAW_MIC_CSS,
-    js=_RAW_MIC_JS,
+_UNIFIED_ASK_COMPONENT = st.components.v2.component(
+    "sahanagov_unified_ask",
+    html=_UNIFIED_ASK_HTML,
+    css=_UNIFIED_ASK_CSS,
+    js=_UNIFIED_ASK_JS,
 )
 
 st.set_page_config(
     page_title="SahanaGov — Citizen Preparation Assistant",
-    page_icon="🏛️",
+    page_icon=None,
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -308,9 +476,9 @@ def _run_analysis(
         with live_box.container():
             st.audio(audio_bytes, format=audio_mime)
             transcript_slot = st.empty()
-            transcript_slot.info("🎙️ **Listening and transcribing your voice recording...**")
+            transcript_slot.info("**Listening and transcribing your voice recording...**")
             st.button(
-                "⏹️ Stop & Re-record",
+                "⏹ Stop & Re-record",
                 key="stop_during_analysis",
                 help="Wrong transcription? Click to cancel and try again.",
             )
@@ -319,17 +487,17 @@ def _run_analysis(
         try:
             transcript: str | None = None
             if audio_bytes:
-                st.write("🎙️ Transcribing your voice recording...")
+                st.write("Transcribing your voice recording...")
                 transcript = transcribe_citizen_audio(
                     audio_bytes=audio_bytes,
                     audio_mime_type=audio_mime,
                 )
                 if transcript:
-                    transcript_slot.info(f"🎙️ **Heard from voice:** {transcript}")
+                    transcript_slot.info(f"**Heard from voice:** {transcript}")
                 else:
-                    transcript_slot.warning("🎙️ Could not detect clear speech in the recording.")
+                    transcript_slot.warning("Could not detect clear speech in the recording.")
 
-            st.write("📚 Checking official Sri Lankan Acts, circulars, and Citizen Charters...")
+            st.write("Checking official Sri Lankan Acts, circulars, and Citizen Charters...")
             result = analyze_citizen_request(
                 user_text=user_text,
                 audio_bytes=audio_bytes,
@@ -337,7 +505,7 @@ def _run_analysis(
                 preferred_language=pref_lang,
                 precomputed_transcript=transcript,
             )
-            st.write("📋 Building your office sequence and readiness checklist...")
+            st.write("Building your office sequence and readiness checklist...")
             st.session_state["user_query"] = (user_text or "").strip() or result.get("voice_transcript", "")
             st.session_state["last_audio_bytes"] = audio_bytes
             st.session_state["last_audio_mime"] = audio_mime
@@ -401,17 +569,6 @@ def _build_whatsapp_checklist_text(case_data: dict[str, Any], checked_map: dict[
 _init_session_state()
 local_storage = LocalStorage()
 
-# LifeSG Official Masthead Bar (always visible at top)
-st.markdown(
-    """
-    <div class="civic-masthead">
-        <span class="civic-masthead-badge"><span class="civic-crest-dot"></span> SahanaGov — Sri Lankan Citizen Preparation Assistant</span>
-        <span class="fds-pill fds-pill-primary">PDPA 2027 Zero-Retention</span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
 if st.session_state.get("session_cleared_msg"):
     st.success("All temporary session data and browser-saved progress have been cleared.")
     st.session_state["session_cleared_msg"] = False
@@ -426,9 +583,6 @@ if case_data is None:
         """
         <div class="lifesg-hero">
             <h1>Prepare your government visit without rejections</h1>
-            <p>
-                Check official Sri Lankan laws, office order, and verify your documents privately before going to the counter.
-            </p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -440,49 +594,40 @@ if case_data is None:
     with ask_col:
         st.markdown('<div class="micro-label">Ask a Question or Speak</div>', unsafe_allow_html=True)
         with st.container(border=True):
-            in_hdr_col, lang_col = st.columns([2.2, 1.1])
-            with in_hdr_col:
-                st.markdown('<div class="micro-label" style="padding-top:6px;">Sinhala · Tamil · English · Singlish</div>', unsafe_allow_html=True)
-            with lang_col:
-                selected_lang = st.selectbox(
-                    "Output Language",
-                    options=LANGUAGE_OPTIONS,
-                    index=LANGUAGE_OPTIONS.index(st.session_state.get("preferred_language", "Auto")),
-                    label_visibility="collapsed",
-                    help="Choose your preferred reply language (Auto matches what you ask).",
+            lang_lbl_col, lang_btn_col, _tail = st.columns([0.9, 0.85, 1.45], gap="small", vertical_alignment="center")
+            with lang_lbl_col:
+                st.markdown(
+                    '<div class="micro-label" style="margin:0;padding:0;line-height:2.1rem;white-space:nowrap;">Reply Language</div>',
+                    unsafe_allow_html=True,
                 )
-                st.session_state["preferred_language"] = selected_lang
+            with lang_btn_col:
+                current_lang = st.session_state.get("preferred_language", "Auto")
+                with st.popover(current_lang, use_container_width=True):
+                    for lang_opt in LANGUAGE_OPTIONS:
+                        btn_kind = "primary" if lang_opt == current_lang else "secondary"
+                        if st.button(lang_opt, type=btn_kind, use_container_width=True, key=f"lang_opt_{lang_opt}"):
+                            st.session_state["preferred_language"] = lang_opt
+                            st.rerun()
 
-            with st.form("landing_ask_form", clear_on_submit=False):
-                q_col, btn_col = st.columns([3.8, 1.1])
-                with q_col:
-                    typed_query = st.text_input(
-                        "Ask a question",
-                        placeholder="e.g., I bought a used car and want to transfer ownership...",
-                        label_visibility="collapsed",
-                    )
-                with btn_col:
-                    ask_submitted = st.form_submit_button("Ask", type="primary", use_container_width=True)
-
-            if ask_submitted and typed_query.strip():
-                _run_analysis(user_text=typed_query.strip())
-
-            raw_mic_event = _RAW_MIC_COMPONENT(key="raw_mic_recorder")
-            raw_payload = (
-                raw_mic_event.get("audio_payload")
-                if hasattr(raw_mic_event, "get")
-                else getattr(raw_mic_event, "audio_payload", None)
+            ask_event = _UNIFIED_ASK_COMPONENT(key="unified_ask_bar")
+            ask_payload = (
+                ask_event.get("ask_payload")
+                if hasattr(ask_event, "get")
+                else getattr(ask_event, "ask_payload", None)
             )
-            if isinstance(raw_payload, dict) and raw_payload.get("dataUrl"):
-                data_url = raw_payload["dataUrl"]
-                if "," in data_url:
-                    raw_audio_bytes = base64.b64decode(data_url.split(",", 1)[1])
-                    raw_audio_mime = raw_payload.get("mime") or "audio/webm"
-                    if raw_audio_bytes:
-                        _run_analysis(
-                            audio_bytes=raw_audio_bytes,
-                            audio_mime=raw_audio_mime,
-                        )
+            if isinstance(ask_payload, dict):
+                if ask_payload.get("type") == "text" and (ask_payload.get("text") or "").strip():
+                    _run_analysis(user_text=ask_payload["text"].strip())
+                elif ask_payload.get("type") == "audio" and ask_payload.get("dataUrl"):
+                    data_url = ask_payload["dataUrl"]
+                    if "," in data_url:
+                        raw_audio_bytes = base64.b64decode(data_url.split(",", 1)[1])
+                        raw_audio_mime = ask_payload.get("mime") or "audio/webm"
+                        if raw_audio_bytes:
+                            _run_analysis(
+                                audio_bytes=raw_audio_bytes,
+                                audio_mime=raw_audio_mime,
+                            )
 
     with svc_col:
         st.markdown('<div class="micro-label">Popular Citizen Services</div>', unsafe_allow_html=True)
@@ -491,8 +636,7 @@ if case_data is None:
         with row1_c1:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title">🧱 Boundary Wall Rule</div>'
-                    '<div class="service-card-desc">Check UDA rules before building a wall or placing windows facing a neighbor.</div>',
+                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Boundary Wall Rule</div>',
                     unsafe_allow_html=True,
                 )
                 if st.button("Check Boundary Rule →", type="secondary", use_container_width=True, key="card_uda"):
@@ -500,8 +644,7 @@ if case_data is None:
         with row1_c2:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title">🏪 Income Certificate</div>'
-                    '<div class="service-card-desc">See the GN-to-Divisional Secretariat steps and decode blank paper forms.</div>',
+                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Income Certificate</div>',
                     unsafe_allow_html=True,
                 )
                 if st.button("Prepare Income Cert →", type="secondary", use_container_width=True, key="card_income"):
@@ -511,8 +654,7 @@ if case_data is None:
         with row2_c1:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title">🌳 Jackfruit Tree Felling</div>'
-                    '<div class="service-card-desc">Check protected tree laws and auto-fill the official KTN/ADM/FORM-11 permit.</div>',
+                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Jackfruit Tree Felling</div>',
                     unsafe_allow_html=True,
                 )
                 if st.button("Prepare Tree Permit →", type="secondary", use_container_width=True, key="card_tree"):
@@ -520,12 +662,80 @@ if case_data is None:
         with row2_c2:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title">🚗 Vehicle Transfer (MTA 6/8)</div>'
-                    '<div class="service-card-desc">Verify CR book & Revenue Licence, then auto-fill DMT Forms MTA 6 & MTA 8.</div>',
+                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Vehicle Transfer (MTA 6/8)</div>',
                     unsafe_allow_html=True,
                 )
                 if st.button("Prepare Vehicle Transfer →", type="secondary", use_container_width=True, key="card_vehicle"):
                     _run_analysis(user_text="I just bought a used car and want to transfer ownership to my name.")
+
+    # Full-Width Graphical Footer Image (Landing Page)
+    _assets_dir = Path(__file__).parent / "assets"
+    _footer_img_path = None
+    for _candidate_name in ("welcome_footer.png", "welcome_footer.jpg", "welcome_footer.jpeg", "welcome_footer.webp"):
+        _cand = _assets_dir / _candidate_name
+        if _cand.is_file():
+            _footer_img_path = _cand
+            break
+    if _footer_img_path is None and _assets_dir.is_dir():
+        _chatgpt_imgs = sorted(_assets_dir.glob("ChatGPT Image*.png"), reverse=True)
+        if _chatgpt_imgs:
+            _footer_img_path = _chatgpt_imgs[0]
+
+    if _footer_img_path is not None:
+        _ext = _footer_img_path.suffix.lower().lstrip(".")
+        _mime = "image/jpeg" if _ext in ("jpg", "jpeg") else f"image/{_ext}"
+        _b64 = base64.b64encode(_footer_img_path.read_bytes()).decode("ascii")
+        st.markdown(
+            f"""
+            <style>
+            @media (min-width: 900px) {{
+                html, body,
+                [data-testid="stAppViewContainer"],
+                [data-testid="stMain"],
+                section.main {{
+                    overflow: hidden !important;
+                    height: 100vh !important;
+                    max-height: 100vh !important;
+                }}
+                .block-container {{
+                    padding-top: 0.75rem !important;
+                    padding-bottom: 0 !important;
+                }}
+                .lifesg-hero {{
+                    padding: 1.1rem 1.5rem !important;
+                    margin-top: 0.25rem !important;
+                    margin-bottom: 0.9rem !important;
+                }}
+                div[data-testid="stVerticalBlockBorderWrapper"] {{
+                    padding: 0.9rem 1.15rem !important;
+                }}
+                .sl-footer-img-banner {{
+                    position: fixed !important;
+                    left: 0 !important;
+                    right: 0 !important;
+                    bottom: 0 !important;
+                    width: 100vw !important;
+                    height: clamp(245px, 38vh, 360px) !important;
+                    margin: 0 !important;
+                    border: none !important;
+                    border-radius: 0 !important;
+                    box-shadow: none !important;
+                    z-index: 10 !important;
+                }}
+                .sl-footer-img-banner img {{
+                    width: 100% !important;
+                    height: 100% !important;
+                    object-fit: cover !important;
+                    object-position: center 15% !important;
+                }}
+            }}
+            </style>
+            <div class="sl-footer-img-banner">
+                <img src="data:{_mime};base64,{_b64}" alt="Welcome to SahanaGov" />
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 # ==============================================================================
@@ -544,36 +754,29 @@ else:
     is_grounded = case_data.get("is_grounded_in_official_pdfs", True)
     voice_transcript = case_data.get("voice_transcript", "")
 
-    # Clean Top Bar: Back to Services | Service Title | Single Grounding Badge
+    # Clean Top Bar: Back to Services | Centered Service Title | Symmetric Spacer
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
-    top_left, top_mid, top_right = st.columns([1.3, 2.8, 1.4])
+    top_left, top_mid, top_right = st.columns([1.3, 2.8, 1.3], vertical_alignment="center")
     with top_left:
         if st.button("← Back to Services", type="secondary", use_container_width=True, key="top_back_btn"):
             _return_to_services()
             st.rerun()
     with top_mid:
         st.markdown(
-            f"<h2 style='margin:0;text-align:center;font-size:1.35rem;padding-top:4px;'>{html.escape(str(service_name))}</h2>",
+            f"<h2 style='margin:0;text-align:center;font-size:1.35rem;'>{html.escape(str(service_name))}</h2>",
             unsafe_allow_html=True,
         )
     with top_right:
-        badge_html = (
-            '<div style="text-align:right;padding-top:6px;"><span class="fds-pill fds-pill-primary">Official Circular Grounded</span></div>'
-            if is_grounded
-            else '<div style="text-align:right;padding-top:6px;"><span class="fds-pill">General Guidance</span></div>'
-        )
-        st.markdown(badge_html, unsafe_allow_html=True)
+        st.empty()
 
-    # Echo Voice / Query concisely
+    # Echo Voice playback when recorded
     if st.session_state.get("last_audio_bytes"):
         st.audio(
             st.session_state["last_audio_bytes"],
             format=st.session_state.get("last_audio_mime", "audio/wav"),
         )
     if voice_transcript:
-        st.caption(f"🎙️ **Heard from voice:** {voice_transcript}")
-    elif st.session_state.get("user_query"):
-        st.caption(f"💬 **Your request:** {st.session_state['user_query']}")
+        st.caption(f"**Heard from voice:** {voice_transcript}")
 
     if not is_grounded:
         st.markdown(
@@ -651,13 +854,12 @@ else:
                     )
                     time_html = (
                         f'<div style="margin-top:0.85rem;">'
-                        f'<span class="fds-pill fds-pill-primary">⏱️ Citizen Charter Time: {html.escape(str(estimated_time))}</span>'
+                        f'<span class="fds-pill fds-pill-primary">Citizen Charter Time: {html.escape(str(estimated_time))}</span>'
                         f'</div>'
                         if estimated_time
                         else ""
                     )
                     with st.container(border=True):
-                        st.markdown('<div class="micro-label">Where to Go (Exact Office Sequence)</div>', unsafe_allow_html=True)
                         st.markdown(f'<div class="fds-timeline">{steps_html}</div>{time_html}', unsafe_allow_html=True)
 
             with right_chk_col:
@@ -674,7 +876,7 @@ else:
                             is_checked = st.checkbox(doc_item, key=chk_key)
                             st.session_state["checked_docs"][str(idx)] = is_checked
                             if str(idx) in ai_verified_set:
-                                st.caption("↳ ✅ Auto-checked because our AI verified this document as valid (you can uncheck anytime).")
+                                st.caption("↳ Auto-checked because our AI verified this document as valid (you can uncheck anytime).")
                             if is_checked:
                                 checked_count += 1
 
@@ -682,7 +884,7 @@ else:
                         st.progress(readiness_pct / 100.0)
                         if checked_count == total_docs:
                             st.success(
-                                f"🎉 **{readiness_pct}% Ready!** All {total_docs} required documents are checked off. Bring originals to the counter."
+                                f"**{readiness_pct}% Ready!** All {total_docs} required documents are checked off. Bring originals to the counter."
                             )
                         else:
                             remaining = total_docs - checked_count
@@ -690,7 +892,7 @@ else:
                                 f"**Counter Readiness: {readiness_pct}%** — {checked_count} of {total_docs} documents ready ({remaining} remaining)."
                             )
 
-                        with st.expander("📲 Copy WhatsApp-Ready Checklist"):
+                        with st.expander("Copy WhatsApp-Ready Checklist"):
                             st.code(
                                 _build_whatsapp_checklist_text(case_data, st.session_state["checked_docs"]),
                                 language=None,
@@ -710,7 +912,7 @@ else:
                 st.markdown('<div class="micro-label">Verify Supporting Documents</div>', unsafe_allow_html=True)
                 st.markdown(
                     '<div class="fds-alert fds-alert-info">'
-                    "🔒 <strong>Private by Design:</strong> Your NIC, phone, and account numbers are automatically blacked out "
+                    "<strong>Private by Design:</strong> Your NIC, phone, and account numbers are automatically blacked out "
                     "on your device before AI checks your documents."
                     "</div>",
                     unsafe_allow_html=True,
@@ -873,7 +1075,7 @@ else:
                 # Optional Masked Preview Expander
                 pending_docs: list[dict[str, Any]] = st.session_state.get("pending_redacted_docs", [])
                 if pending_docs:
-                    with st.expander("🔒 Preview Masked Documents Sent to AI"):
+                    with st.expander("Preview Masked Documents Sent to AI"):
                         st.caption("These are the privacy-masked images checked by AI (sensitive IDs blacked out on your device).")
                         p_cols = st.columns(min(2, len(pending_docs)), gap="medium")
                         for d_idx, item in enumerate(pending_docs):
@@ -923,7 +1125,7 @@ else:
                     if template_id == "nic_drp_1_7_8" and official_form_path:
                         meta = FORM_TEMPLATES["nic_drp_1_7_8"]
                         st.markdown(
-                            f'<span class="pdpa-badge">📄 Official Form: {html.escape(meta["title"])}</span>',
+                            f'<span class="pdpa-badge">Official Form: {html.escape(meta["title"])}</span>',
                             unsafe_allow_html=True,
                         )
                         st.caption(
@@ -931,7 +1133,7 @@ else:
                             "Review or edit anything before creating your print-ready PDF."
                         )
 
-                        with st.expander("👀 Preview Blank Official Form (Page 1)"):
+                        with st.expander("Preview Blank Official Form (Page 1)"):
                             blank_preview = render_upload_to_jpeg_bytes(
                                 official_form_path.read_bytes(),
                                 filename=official_form_path.name,
@@ -1048,7 +1250,7 @@ else:
 
                         if st.session_state.get("generated_pdf_bytes"):
                             st.success("Your official DRP Form B is ready to download and print!")
-                            with st.expander("👀 Preview Filled Form (Page 1 & Page 2)"):
+                            with st.expander("Preview Filled Form (Page 1 & Page 2)"):
                                 p_col1, p_col2 = st.columns(2)
                                 with p_col1:
                                     st.image(
@@ -1063,7 +1265,7 @@ else:
                                         use_container_width=True,
                                     )
                             st.download_button(
-                                label="⬇️ Download Print-Ready PDF",
+                                label="⬇ Download Print-Ready PDF",
                                 data=st.session_state["generated_pdf_bytes"],
                                 file_name=st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf"),
                                 mime="application/pdf",
@@ -1074,7 +1276,7 @@ else:
                     elif template_id == "mta6_mta8" and official_form_path:
                         meta = FORM_TEMPLATES["mta6_mta8"]
                         st.markdown(
-                            f'<span class="pdpa-badge">📄 Official Form: {html.escape(meta["title"])}</span>',
+                            f'<span class="pdpa-badge">Official Form: {html.escape(meta["title"])}</span>',
                             unsafe_allow_html=True,
                         )
 
@@ -1102,13 +1304,13 @@ else:
                         total_count = len(prefill_mta)
                         st.markdown(
                             f'<div class="fds-alert fds-alert-info">'
-                            f"✨ <strong>{filled_count}/{total_count} fields auto-filled</strong> from your uploaded documents — "
+                            f"<strong>{filled_count}/{total_count} fields auto-filled</strong> from your uploaded documents — "
                             f"personal ID numbers were auto-filled privately on your device."
                             f"</div>",
                             unsafe_allow_html=True,
                         )
 
-                        with st.expander("👀 Preview Blank Official DMT Form (Page 1)"):
+                        with st.expander("Preview Blank Official DMT Form (Page 1)"):
                             blank_preview = render_upload_to_jpeg_bytes(
                                 official_form_path.read_bytes(),
                                 filename=official_form_path.name,
@@ -1172,7 +1374,7 @@ else:
 
                         if st.session_state.get("generated_pdf_bytes"):
                             st.success("Your official DMT Form MTA 6 & MTA 8 is ready to download and print!")
-                            with st.expander("👀 Preview Filled Official Form (MTA 6 & MTA 8)"):
+                            with st.expander("Preview Filled Official Form (MTA 6 & MTA 8)"):
                                 m_col1, m_col2 = st.columns(2)
                                 with m_col1:
                                     st.image(
@@ -1187,7 +1389,7 @@ else:
                                         use_container_width=True,
                                     )
                             st.download_button(
-                                label="⬇️ Download Print-Ready PDF",
+                                label="⬇ Download Print-Ready PDF",
                                 data=st.session_state["generated_pdf_bytes"],
                                 file_name=st.session_state.get("generated_pdf_name", "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"),
                                 mime="application/pdf",
@@ -1198,7 +1400,7 @@ else:
                     elif template_id == "timber_cutting_permit" and official_form_path:
                         meta = FORM_TEMPLATES["timber_cutting_permit"]
                         st.markdown(
-                            f'<span class="pdpa-badge">📄 Official Form: {html.escape(meta["title"])}</span>',
+                            f'<span class="pdpa-badge">Official Form: {html.escape(meta["title"])}</span>',
                             unsafe_allow_html=True,
                         )
                         st.caption(
@@ -1206,7 +1408,7 @@ else:
                             "of the official KTN/ADM/FORM-11 PDF (Pages 2 & 3 remain blank for the Grama Niladhari & Timber Committee)."
                         )
 
-                        with st.expander("👀 Preview Blank Official Form (Page 1)"):
+                        with st.expander("Preview Blank Official Form (Page 1)"):
                             blank_preview = render_upload_to_jpeg_bytes(
                                 official_form_path.read_bytes(),
                                 filename=official_form_path.name,
@@ -1386,7 +1588,7 @@ else:
 
                         if st.session_state.get("generated_pdf_bytes"):
                             st.success("Your official Timber Cutting Permit (KTN/ADM/FORM-11) is ready to download and print!")
-                            with st.expander("👀 Preview Filled Official Form (Page 1)"):
+                            with st.expander("Preview Filled Official Form (Page 1)"):
                                 st.image(
                                     render_upload_to_jpeg_bytes(
                                         st.session_state["generated_pdf_bytes"], "filled_timber.pdf", page_index=0
@@ -1395,7 +1597,7 @@ else:
                                     use_container_width=True,
                                 )
                             st.download_button(
-                                label="⬇️ Download Print-Ready PDF",
+                                label="⬇ Download Print-Ready PDF",
                                 data=st.session_state["generated_pdf_bytes"],
                                 file_name=st.session_state.get(
                                     "generated_pdf_name", "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
@@ -1449,7 +1651,7 @@ else:
 
                         if st.session_state.get("generated_pdf_bytes"):
                             st.download_button(
-                                label="⬇️ Download Print-Ready PDF",
+                                label="⬇ Download Print-Ready PDF",
                                 data=st.session_state["generated_pdf_bytes"],
                                 file_name=st.session_state.get("generated_pdf_name", "sahanagov_application.pdf"),
                                 mime="application/pdf",
@@ -1459,10 +1661,11 @@ else:
 
             elif form_type == "paper_only":
                 with st.container(border=True):
-                    st.markdown('<div class="micro-label">Blank Paper Form Guide</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="micro-label">How to Fill Your Paper Form</div>', unsafe_allow_html=True)
                     st.caption(
-                        "At the counter? Upload a photo or PDF of the blank physical form (with no personal info) "
-                        "to get a numbered box-by-box filling guide."
+                        "Have an empty paper form from the office? Take a photo or upload a PDF of the blank form "
+                        "(before writing any personal details) to get simple, box-by-box instructions on what to fill in "
+                        "and which sections to leave for the officer."
                     )
 
                     blank_form = st.file_uploader(
@@ -1508,7 +1711,7 @@ else:
                     if guide_data:
                         st.success(f"**Form Guide: {guide_data.get('form_title', 'Paper Form')}**")
                         for step in guide_data.get("steps", []):
-                            tag = "🚫 LEAVE BLANK (Office Use)" if step.get("leave_blank") else "✏️ Write Here"
+                            tag = "LEAVE BLANK (Office Use)" if step.get("leave_blank") else "Write Here"
                             st.markdown(
                                 f"**Box {step.get('box_number', '')} — {step.get('field_label', '')}** · {tag}  \n"
                                 f"{step.get('what_to_write', '')}"
@@ -1530,7 +1733,7 @@ else:
     st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
     f1, f2, f3 = st.columns(3)
     with f1:
-        if st.button("💾 Save Progress", type="secondary", use_container_width=True, key="footer_save"):
+        if st.button("Save Progress", type="secondary", use_container_width=True, key="footer_save"):
             payload = {
                 "user_query": st.session_state.get("user_query", ""),
                 "case_data": case_data,
@@ -1541,10 +1744,10 @@ else:
             local_storage.setItem(LOCAL_STORAGE_KEY, json.dumps(payload))
             st.success("Progress saved in your browser (0 server storage).")
     with f2:
-        if st.button("🔄 Start a New Request", type="secondary", use_container_width=True, key="footer_new_req"):
+        if st.button("Start a New Request", type="secondary", use_container_width=True, key="footer_new_req"):
             _return_to_services()
             st.rerun()
     with f3:
-        if st.button("🗑️ Clear & Delete Data", type="secondary", use_container_width=True, key="footer_clear"):
+        if st.button("Clear & Delete Data", type="secondary", use_container_width=True, key="footer_clear"):
             _clear_all_session_data(local_storage)
             st.rerun()
