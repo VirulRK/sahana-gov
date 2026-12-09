@@ -439,3 +439,1111 @@ section[data-testid="stFileUploaderDropzone"] {
     display: block;
     object-fit: cover;
 }
+
+/* ==========================================================================
+   Law-Only Service View (Scoped v2 Layout — does not affect other views)
+   ========================================================================== */
+.law-header {
+    margin: 0.25rem 0 1.5rem 0;
+}
+
+.law-header h1 {
+    font-family: 'Open Sans', 'Noto Sans Sinhala', 'Noto Sans Tamil', sans-serif !important;
+    font-size: clamp(1.55rem, 1.2rem + 1.1vw, 2rem) !important;
+    line-height: 1.2 !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.01em !important;
+    color: var(--fds-text) !important;
+    margin: 0 0 0.75rem 0 !important;
+}
+
+.law-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    font-size: 0.88rem;
+    color: var(--fds-text-subtler);
+}
+
+.law-meta-dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background-color: var(--fds-text-subtler);
+    display: inline-block;
+}
+
+.law-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.2rem 0.65rem;
+    border-radius: 6px;
+    background-color: var(--fds-primary-bg-hover);
+    color: #1768BE;
+    border: 1px solid var(--fds-primary-border-hover);
+}
+
+.law-tag-ok {
+    background-color: var(--fds-success-bg);
+    color: var(--fds-success-text);
+    border-color: #A9D9BA;
+}
+
+/* Quiet link-style buttons for Back to services, View all services & Prepare */
+div[data-testid="stElementContainer"]:has(.law-link-anchor-empty),
+div.element-container:has(.law-link-anchor-empty) {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+}
+
+div[data-testid="stElementContainer"]:has(.law-link-anchor) + div[data-testid="stElementContainer"] button[kind="secondary"],
+div[data-testid="stElementContainer"]:has(.law-link-anchor-empty) + div[data-testid="stElementContainer"] button[kind="secondary"],
+div[data-testid="stElementContainer"]:has(.law-link-anchor-right) + div[data-testid="stElementContainer"] button[kind="secondary"],
+div.element-container:has(.law-link-anchor) + div.element-container button[kind="secondary"],
+div.element-container:has(.law-link-anchor-empty) + div.element-container button[kind="secondary"],
+div.element-container:has(.law-link-anchor-right) + div.element-container button[kind="secondary"] {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: var(--fds-primary-hover) !important;
+    font-weight: 600 !important;
+    font-size: 0.9rem !important;
+    min-height: auto !important;
+    padding: 0.15rem 0 !important;
+    width: auto !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.law-link-anchor) + div[data-testid="stElementContainer"] button[kind="secondary"]:hover,
+div[data-testid="stElementContainer"]:has(.law-link-anchor-empty) + div[data-testid="stElementContainer"] button[kind="secondary"]:hover,
+div[data-testid="stElementContainer"]:has(.law-link-anchor-right) + div[data-testid="stElementContainer"] button[kind="secondary"]:hover,
+div.element-container:has(.law-link-anchor) + div.element-container button[kind="secondary"]:hover,
+div.element-container:has(.law-link-anchor-empty) + div.element-container button[kind="secondary"]:hover,
+div.element-container:has(.law-link-anchor-right) + div.element-container button[kind="secondary"]:hover {
+    background: transparent !important;
+    color: #1768BE !important;
+    text-decoration: underline !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.law-link-anchor-right),
+div.element-container:has(.law-link-anchor-right) {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+}
+
+div[data-testid="stElementContainer"]:has(.law-link-anchor-right) + div[data-testid="stElementContainer"],
+div.element-container:has(.law-link-anchor-right) + div.element-container {
+    display: flex !important;
+    justify-content: flex-end !important;
+}
+
+/* Main 2-column balanced layout */
+.law-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 410px;
+    gap: 1.5rem;
+    align-items: stretch;
+    margin-bottom: 1.75rem;
+}
+
+.law-col {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    min-width: 0;
+}
+
+.law-card {
+    background-color: var(--fds-surface);
+    border: 1px solid var(--fds-border);
+    border-radius: var(--fds-radius-lg);
+    padding: 1.5rem;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+
+.law-card-fill {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.law-card-heading {
+    margin: 0 0 0.9rem 0;
+    font-size: 1.06rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    line-height: 1.3;
+}
+
+.law-sub-heading {
+    margin: 0 0 0.6rem 0;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+/* Short answer callout */
+.law-answer {
+    background-color: var(--fds-primary-bg-subtlest);
+    border: 1px solid var(--fds-primary-border-hover);
+    border-left: 4px solid var(--fds-primary);
+    border-radius: var(--fds-radius-md);
+    padding: 1.125rem 1.25rem;
+    margin-bottom: 1.25rem;
+}
+
+.law-answer-title {
+    font-size: 1.35rem;
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--fds-text);
+    margin-bottom: 0.35rem;
+}
+
+.law-answer-sub {
+    font-size: 0.95rem;
+    line-height: 1.55;
+    color: var(--fds-text-subtle);
+}
+
+/* Not allowed / What you need to do lists */
+.law-lists {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.35rem;
+}
+
+.law-list-box {
+    border-radius: var(--fds-radius-md);
+    padding: 1rem 1.125rem;
+    border: 1px solid;
+}
+
+.law-list-no {
+    background-color: var(--fds-error-bg);
+    border-color: #F1C9C9;
+}
+
+.law-list-yes {
+    background-color: var(--fds-success-bg);
+    border-color: #BFE3CB;
+}
+
+.law-list-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 0.65rem 0;
+    font-size: 0.88rem;
+    font-weight: 600;
+}
+
+.law-list-no .law-list-title {
+    color: var(--fds-error-text);
+}
+
+.law-list-yes .law-list-title {
+    color: var(--fds-success-text);
+}
+
+.law-list-box ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.law-list-box li {
+    display: flex;
+    gap: 0.6rem;
+    align-items: flex-start;
+    font-size: 0.88rem;
+    line-height: 1.45 !important;
+    color: var(--fds-text-subtle);
+}
+
+.law-list-box li svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+/* Readable explanation block */
+.law-explain {
+    padding-top: 1.125rem;
+    border-top: 1px solid #EDF1F6;
+}
+
+.law-explain-first {
+    padding-top: 0;
+    border-top: none;
+}
+
+.law-explain p {
+    margin: 0;
+    max-width: 68ch;
+    font-size: 0.95rem;
+    line-height: 1.7 !important;
+    color: var(--fds-text-subtle);
+}
+
+/* Bottom citation + local authority note pinned to base of left card */
+.law-citation-wrap {
+    margin-top: auto;
+    padding-top: 1.125rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+}
+
+.law-citation-bar {
+    padding: 0.75rem 1rem;
+    border-radius: var(--fds-radius-md);
+    background-color: var(--fds-info-bg);
+    border-left: 3px solid var(--fds-info-border);
+    font-size: 0.86rem;
+    line-height: 1.5;
+    color: var(--fds-info-text);
+}
+
+.law-note {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+    padding: 0.7rem 0.9rem;
+    background-color: #F8FAFC;
+    border: 1px solid #EDF1F6;
+    border-radius: var(--fds-radius-md);
+    font-size: 0.82rem;
+    line-height: 1.5;
+    color: var(--fds-text-subtler);
+}
+
+.law-note svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+/* At a glance rows */
+.law-glance-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    padding: 0.68rem 0;
+    border-top: 1px solid #EDF1F6;
+    font-size: 0.88rem;
+}
+
+.law-glance-row-first {
+    border-top: none;
+    padding-top: 0;
+}
+
+.law-glance-k {
+    color: var(--fds-text-subtler);
+    white-space: nowrap;
+}
+
+.law-glance-v {
+    color: var(--fds-text);
+    font-weight: 600;
+    text-align: right;
+}
+
+.law-glance-v-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.law-glance-v-good {
+    color: var(--fds-success-text);
+}
+
+/* Diagram card */
+.law-diagram-box {
+    border: 1px solid #EDF1F6;
+    border-radius: var(--fds-radius-md);
+    background-color: #FBFCFE;
+    padding: 0.5rem 0.5rem 0.25rem 0.5rem;
+}
+
+.law-diagram-cap {
+    font-size: 0.78rem;
+    color: var(--fds-text-subtler);
+    padding: 0.25rem 0.4rem 0.25rem 0.4rem;
+    line-height: 1.45;
+}
+
+/* Other services section */
+.law-other-heading {
+    margin: 0;
+    font-size: 1.06rem;
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+.law-other-title {
+    font-size: 0.96rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    margin-bottom: 0.35rem;
+}
+
+.law-other-desc {
+    font-size: 0.84rem;
+    line-height: 1.5;
+    color: var(--fds-text-subtler);
+    min-height: 2.6rem;
+    margin-bottom: 0.5rem;
+}
+
+@media (max-width: 920px) {
+    .law-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 640px) {
+    .law-lists {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ==========================================================================
+   Guided 3-Step Service Workspace (Scoped — Income Cert, Tree, Vehicle, NIC)
+   ========================================================================== */
+
+/* Guided 3-step clickable cards */
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-active),
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-idle),
+div.element-container:has(.ws-step-anchor-active),
+div.element-container:has(.ws-step-anchor-idle) {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+}
+
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-active) + div[data-testid="stElementContainer"] button,
+div.element-container:has(.ws-step-anchor-active) + div.element-container button {
+    background-color: var(--fds-primary-bg-subtlest) !important;
+    color: var(--fds-text) !important;
+    border: 1.5px solid var(--fds-primary) !important;
+    border-radius: 10px !important;
+    box-shadow: 0 2px 8px rgba(59, 158, 255, 0.14) !important;
+    text-align: left !important;
+    justify-content: flex-start !important;
+    padding: 0.7rem 0.95rem !important;
+    min-height: 3.75rem !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-active) + div[data-testid="stElementContainer"] button:hover,
+div.element-container:has(.ws-step-anchor-active) + div.element-container button:hover {
+    background-color: var(--fds-primary-bg-hover) !important;
+    border-color: var(--fds-primary-hover) !important;
+    color: var(--fds-text) !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-idle) + div[data-testid="stElementContainer"] button,
+div.element-container:has(.ws-step-anchor-idle) + div.element-container button {
+    background-color: var(--fds-surface) !important;
+    color: var(--fds-text-subtle) !important;
+    border: 1px solid var(--fds-border) !important;
+    border-radius: 10px !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04) !important;
+    text-align: left !important;
+    justify-content: flex-start !important;
+    padding: 0.7rem 0.95rem !important;
+    min-height: 3.75rem !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-idle) + div[data-testid="stElementContainer"] button:hover,
+div.element-container:has(.ws-step-anchor-idle) + div.element-container button:hover {
+    background-color: #F8FAFC !important;
+    border-color: var(--fds-primary-border-hover) !important;
+    color: var(--fds-text) !important;
+    transform: none !important;
+}
+
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-active) + div[data-testid="stElementContainer"] button p,
+div[data-testid="stElementContainer"]:has(.ws-step-anchor-idle) + div[data-testid="stElementContainer"] button p {
+    text-align: left !important;
+    line-height: 1.35 !important;
+    font-size: 0.86rem !important;
+    margin: 0 !important;
+}
+
+/* Left Column Stack (Office Sequence + Rules to Know) */
+.ws-left-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.ws-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.ws-card-head h2 {
+    margin: 0 !important;
+    font-size: 1.06rem !important;
+    font-weight: 600 !important;
+    color: var(--fds-text) !important;
+    line-height: 1.3 !important;
+    letter-spacing: 0 !important;
+}
+
+.ws-badge-subtle {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--fds-text-subtler);
+    background-color: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    padding: 0.15rem 0.55rem;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.ws-badge-blue {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #1768BE;
+    background-color: var(--fds-primary-bg-hover);
+    border: 1px solid var(--fds-primary-border-hover);
+    padding: 0.15rem 0.55rem;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Connected Office Timeline */
+.ws-timeline {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+    padding-left: 2px;
+}
+
+.ws-timeline-item {
+    position: relative;
+    display: flex;
+    gap: 0.85rem;
+    align-items: flex-start;
+}
+
+.ws-timeline-item:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    left: 13px;
+    top: 30px;
+    bottom: -18px;
+    width: 2px;
+    background-color: var(--fds-border);
+}
+
+.ws-timeline-node {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background-color: var(--fds-primary);
+    color: #FFFFFF;
+    font-size: 0.82rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.ws-timeline-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding-top: 2px;
+}
+
+.ws-timeline-office {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    line-height: 1.35;
+}
+
+.ws-timeline-desc {
+    font-size: 0.88rem;
+    line-height: 1.55;
+    color: var(--fds-text-subtle);
+}
+
+/* Calm Citizen Charter Time Strip */
+.ws-time-strip {
+    margin-top: 1.15rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--fds-radius-md);
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+}
+
+.ws-time-strip svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: #1768BE;
+}
+
+.ws-time-k {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--fds-text-subtler);
+    margin-bottom: 2px;
+}
+
+.ws-time-v {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    line-height: 1.45;
+}
+
+/* Rules to Know Body */
+.ws-rule-p {
+    margin: 0 0 1rem 0;
+    max-width: 66ch;
+    font-size: 0.92rem;
+    line-height: 1.65 !important;
+    color: var(--fds-text-subtle);
+}
+
+/* Top Readiness Meter inside Checklist Card */
+.ws-readiness {
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--fds-radius-md);
+    background-color: #F8FAFC;
+    border: 1px solid #EDF1F6;
+    margin-bottom: 0.65rem;
+}
+
+.ws-readiness-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    margin-bottom: 0.45rem;
+}
+
+.ws-readiness-label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--fds-text-subtle);
+}
+
+.ws-readiness-pct {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: #1768BE;
+    font-variant-numeric: tabular-nums;
+}
+
+.ws-bar-track {
+    height: 7px;
+    border-radius: 4px;
+    background-color: #E2E8F0;
+    overflow: hidden;
+}
+
+.ws-bar-fill {
+    height: 100%;
+    background-color: var(--fds-primary);
+    border-radius: 4px;
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ws-bar-fill-done {
+    background-color: var(--fds-success-border);
+}
+
+/* Clean interactive checklist rows inside Right Card */
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ws-checklist-anchor) div[data-testid="stCheckbox"] {
+    padding: 0.55rem 0.75rem !important;
+    border: 1px solid #EDF1F6 !important;
+    border-radius: 8px !important;
+    background-color: #FFFFFF !important;
+    transition: border-color 150ms ease, background-color 150ms ease !important;
+}
+
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ws-checklist-anchor) div[data-testid="stCheckbox"]:hover {
+    border-color: var(--fds-primary-border-hover) !important;
+    background-color: #FAFDFE !important;
+}
+
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ws-checklist-anchor) div[data-testid="stCheckbox"]:has(input:checked) {
+    background-color: #F7FBF9 !important;
+    border-color: #CDE8D6 !important;
+}
+
+.ws-verified-caption {
+    font-size: 0.76rem;
+    color: var(--fds-success-text);
+    margin: -0.45rem 0 0.35rem 2rem;
+    font-weight: 500;
+}
+
+/* Step 2 & Step 3 Card Header */
+.ws-step-header {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding-bottom: 0.9rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid #EDF1F6;
+}
+
+.ws-step-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background-color: var(--fds-primary);
+    color: #FFFFFF;
+    font-size: 0.84rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.ws-step-title {
+    font-size: 1.04rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    line-height: 1.25;
+}
+
+.ws-step-sub {
+    font-size: 0.82rem;
+    color: var(--fds-text-subtler);
+    line-height: 1.35;
+}
+
+/* Step 2 Privacy Banner & Verification Cards */
+.ws-privacy-box {
+    display: flex;
+    gap: 0.65rem;
+    align-items: flex-start;
+    padding: 0.75rem 0.95rem;
+    border-radius: var(--fds-radius-md);
+    background-color: var(--fds-info-bg);
+    border-left: 3px solid var(--fds-info-border);
+    font-size: 0.86rem;
+    line-height: 1.5;
+    color: var(--fds-info-text);
+    margin-bottom: 0.9rem;
+}
+
+.ws-privacy-box svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.ws-res-card {
+    padding: 0.8rem 0.95rem;
+    border-radius: var(--fds-radius-md);
+    border: 1px solid;
+    border-left-width: 4px;
+    font-size: 0.86rem;
+    line-height: 1.5;
+    margin-bottom: 0.65rem;
+}
+
+.ws-res-pass {
+    background-color: var(--fds-success-bg);
+    border-color: #BFE3CB;
+    border-left-color: var(--fds-success-border);
+    color: var(--fds-success-text);
+}
+
+.ws-res-fail {
+    background-color: var(--fds-error-bg);
+    border-color: #F1C9C9;
+    border-left-color: var(--fds-error-border);
+    color: var(--fds-error-text);
+}
+
+.ws-res-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.3rem;
+}
+
+.ws-res-name {
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+.ws-status-tag {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.15rem 0.55rem;
+    border-radius: 5px;
+    white-space: nowrap;
+}
+
+.ws-status-pass {
+    background-color: rgba(68, 160, 104, 0.16);
+    color: var(--fds-success-text);
+}
+
+.ws-status-fail {
+    background-color: rgba(222, 108, 108, 0.18);
+    color: var(--fds-error-text);
+}
+
+/* Step 3 Paper Form Guide Box Items */
+.ws-box-item {
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--fds-radius-md);
+    border: 1px solid #EDF1F6;
+    background-color: #FBFCFE;
+    margin-bottom: 0.6rem;
+}
+
+.ws-box-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.25rem;
+}
+
+.ws-box-title {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+.ws-box-desc {
+    font-size: 0.85rem;
+    color: var(--fds-text-subtle);
+    line-height: 1.45;
+}
+
+.ws-tag-write {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 5px;
+    background-color: var(--fds-success-bg);
+    color: var(--fds-success-text);
+    white-space: nowrap;
+}
+
+.ws-tag-blank {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 5px;
+    background-color: #F1F5F9;
+    color: var(--fds-text-subtler);
+    white-space: nowrap;
+}
+
+/* Utility Divider above View 2 Footer */
+.ws-footer-divider {
+    margin: 1.5rem 0 0.25rem 0;
+    border-top: 1px solid var(--fds-border);
+}
+
+/* ==========================================================================
+   Jackfruit / Protected Tree Felling Enhancements (Scoped — Step 1 & Step 3)
+   ========================================================================== */
+.ws-tag-mono {
+    display: inline-flex;
+    align-items: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 0.2rem 0.6rem;
+    border-radius: 6px;
+    background-color: #F1F5F9;
+    color: var(--fds-text-subtle);
+    border: 1px solid #E2E8F0;
+}
+
+.ws-badge-warn {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--fds-warning-text);
+    background-color: var(--fds-warning-bg);
+    border: 1px solid #E8C79B;
+    padding: 0.15rem 0.55rem;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+.ws-warn-banner {
+    background-color: var(--fds-warning-bg);
+    border: 1px solid #E8C79B;
+    border-left: 4px solid var(--fds-warning-border);
+    border-radius: var(--fds-radius-md);
+    padding: 0.9rem 1rem;
+    margin-bottom: 0.9rem;
+}
+
+.ws-warn-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--fds-warning-text);
+    margin-bottom: 0.3rem;
+}
+
+.ws-warn-title svg {
+    flex-shrink: 0;
+}
+
+.ws-warn-desc {
+    margin: 0;
+    font-size: 0.86rem;
+    line-height: 1.55 !important;
+    color: #5C3A0F;
+}
+
+.ws-penalty-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.65rem;
+    margin-bottom: 0.9rem;
+}
+
+.ws-pen-box {
+    background-color: #FBFCFE;
+    border: 1px solid #E2E8F0;
+    border-radius: var(--fds-radius-md);
+    padding: 0.65rem 0.75rem;
+}
+
+.ws-pen-k {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--fds-text-subtler);
+    margin-bottom: 0.2rem;
+}
+
+.ws-pen-v {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--fds-text);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+}
+
+/* Accepted Felling Reasons Tag Strip */
+.ws-reasons-box {
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--fds-radius-md);
+    background-color: #F8FAFC;
+    border: 1px solid #EDF1F6;
+    margin: 0.35rem 0 0.75rem 0;
+}
+
+.ws-reasons-k {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--fds-text-subtler);
+    margin-bottom: 0.45rem;
+}
+
+.ws-reasons-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.ws-reason-chip {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.2rem 0.55rem;
+    border-radius: 6px;
+    background-color: var(--fds-surface);
+    border: 1px solid var(--fds-border);
+    color: var(--fds-text-subtle);
+}
+
+/* Step 3 Official Form Docket Header */
+.ws-docket {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    border-radius: var(--fds-radius-md);
+    background-color: var(--fds-primary-bg-subtlest);
+    border: 1px solid var(--fds-primary-border-hover);
+    border-top: 3px solid var(--fds-primary);
+    margin-bottom: 1rem;
+}
+
+.ws-docket-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #1768BE;
+    margin-bottom: 0.15rem;
+}
+
+.ws-docket-title {
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+.ws-page-guide {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.ws-pg-chip {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.25rem 0.65rem;
+    border-radius: 6px;
+    background-color: var(--fds-surface);
+    border: 1px solid var(--fds-border);
+    color: var(--fds-text-subtle);
+}
+
+.ws-pg-chip-you {
+    background-color: var(--fds-success-bg);
+    border-color: #BFE3CB;
+    color: var(--fds-success-text);
+}
+
+/* Step 3 Form Section Card Headers */
+.ws-form-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 0.55rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid #EDF1F6;
+}
+
+.ws-form-sec-title {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--fds-text);
+}
+
+.ws-form-sec-nums {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #1768BE;
+    background-color: var(--fds-primary-bg-hover);
+    padding: 0.15rem 0.5rem;
+    border-radius: 5px;
+    white-space: nowrap;
+}
+
+/* Motor Vehicle Transfer Enhancements (One-Day vs. Normal, Seller vs. Buyer) */
+.ws-speed-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+    margin-bottom: 0.9rem;
+}
+
+.ws-speed-box {
+    background-color: #F8FAFC;
+    border: 1px solid #E6ECF4;
+    border-radius: var(--fds-radius-md);
+    padding: 0.7rem 0.8rem;
+}
+
+.ws-speed-t {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--fds-text);
+    margin-bottom: 0.15rem;
+}
+
+.ws-speed-d {
+    font-size: 0.8rem;
+    color: var(--fds-text-subtler);
+    line-height: 1.45;
+}
+
+.ws-party-box {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--fds-radius-md);
+    background-color: #F8FAFC;
+    border: 1px solid #EDF1F6;
+    margin: 0.35rem 0 0.75rem 0;
+}
+
+.ws-party-k {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #1768BE;
+    margin-bottom: 0.2rem;
+}
+
+.ws-party-v {
+    font-size: 0.78rem;
+    color: var(--fds-text-subtle);
+    line-height: 1.45;
+}
+
+.ws-sign-note {
+    font-size: 0.78rem;
+    color: var(--fds-text-subtler);
+    line-height: 1.45;
+    margin-top: 0.5rem;
+}
+
+@media (max-width: 640px) {
+    .ws-penalty-grid,
+    .ws-speed-grid,
+    .ws-party-box {
+        grid-template-columns: 1fr;
+    }
+}

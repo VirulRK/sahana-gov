@@ -485,7 +485,7 @@ def analyze_citizen_request(
         "if Tamil, respond in Tamil; if Singlish/Tanglish, respond in clear English with helpful local "
         "terms like Grama Niladhari, Pradeshiya Sabha, Kos)."
         if preferred_language == "Auto"
-        else f"IMPORTANT OUTPUT LANGUAGE: Write `service_name`, `law_summary`, `office_sequence`, `required_documents`, and `estimated_time` in clear, everyday **{preferred_language}** (keeping official Act names/numbers recognizable)."
+        else f"IMPORTANT OUTPUT LANGUAGE: Write `service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, `law_summary`, `office_sequence`, `required_documents`, and `estimated_time` in clear, everyday **{preferred_language}** (keeping official Act names/numbers recognizable)."
     )
 
     system_instruction = f"""
@@ -504,6 +504,7 @@ CRITICAL GROUNDING & HONESTY RULES:
    - Set `is_grounded_in_official_pdfs` = true.
    - Cite the exact Act, Section, Circular, or Citizen Charter item from the attached PDFs in `law_citation`.
    - For Boundary Wall / parapet wall / windows-facing-neighbor legal questions where no government form is needed, ALWAYS set `intent="law_only"`, `form_type="none"`, `form_template_id="generic"`, `office_sequence=[]`, and `required_documents=[]`, and clearly explain the UDA Section 57(2) Blind Wall rule in `law_summary`.
+   - Whenever `intent="law_only"`, ALSO fill `short_answer` (a concise 5–10 word headline of the rule), `short_answer_detail` (one plain-language sentence explaining the rule for an everyday citizen), `not_allowed` (2–4 short plain items strictly prohibited by the regulation), and `what_to_do` (2–4 short plain items required to comply). Never invent distances, numbers, or rules that are not in the official text. For non-`law_only` intents, return empty strings/lists for those four fields.
    - For Income Certificate or counter-only GN/DS forms, set intent="docs_only" (or "both") and form_type="paper_only".
    - For Jackfruit/Kos tree felling permit or services with downloadable forms (NIC, Business Registration, Timber Transport, Vehicle Transfer MTA 6/8), set intent="both" (or "docs_only") and form_type="online_pdf".
    - Set `form_template_id` to `"nic_drp_1_7_8"` for NIC applications, `"timber_cutting_permit"` for Jack/Kos, Breadfruit, Female Palmyra, or Coconut tree felling permits, `"mta6_mta8"` for Motor Vehicle Ownership Transfer (MTA 6 / MTA 8), and `"generic"` for all other services.
@@ -533,6 +534,16 @@ CRITICAL GROUNDING & HONESTY RULES:
                 enum=["nic_drp_1_7_8", "timber_cutting_permit", "mta6_mta8", "generic"],
             ),
             "service_name": types.Schema(type=types.Type.STRING),
+            "short_answer": types.Schema(type=types.Type.STRING),
+            "short_answer_detail": types.Schema(type=types.Type.STRING),
+            "not_allowed": types.Schema(
+                type=types.Type.ARRAY,
+                items=types.Schema(type=types.Type.STRING),
+            ),
+            "what_to_do": types.Schema(
+                type=types.Type.ARRAY,
+                items=types.Schema(type=types.Type.STRING),
+            ),
             "law_summary": types.Schema(type=types.Type.STRING),
             "law_citation": types.Schema(type=types.Type.STRING),
             "office_sequence": types.Schema(
