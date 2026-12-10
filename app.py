@@ -1890,7 +1890,7 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
                                 (76, "Step 2 of 3", "Preparing plain-language filling instructions..."),
                             ],
                         )
-                        loader.update("Finalizing editable box-by-box guide...", progress=95, stage="Step 3 of 3")
+                        loader.update("Finalizing box-by-box guide...", progress=95, stage="Step 3 of 3")
                         st.session_state["paper_form_guide"] = guide
                         st.session_state["paper_guide_version"] = int(st.session_state.get("paper_guide_version", 0)) + 1
                         st.session_state["paper_guide_pdf_bytes"] = None
@@ -1908,13 +1908,11 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
             resolved_vals = [_resolve_paper_box_value(s, local_profile) for s in steps_list]
             fillable_count = sum(1 for s in steps_list if not s.get("leave_blank"))
             filled_box_count = sum(1 for v in resolved_vals if v)
-            guide_ver = int(st.session_state.get("paper_guide_version", 0))
-            prefill_ver = int(st.session_state.get("prefill_version", 0))
 
             guide_badge = (
-                f'<span class="ws-pg-chip ws-pg-chip-you">{filled_box_count} of {fillable_count} boxes suggested on device</span>'
+                f'<span class="ws-pg-chip ws-pg-chip-you">{filled_box_count} of {fillable_count} boxes filled from your documents</span>'
                 if filled_box_count > 0
-                else '<span class="ws-badge-blue">Editable box-by-box guide</span>'
+                else '<span class="ws-badge-blue">Box-by-box reference guide</span>'
             )
             st.markdown(
                 f'<div class="ws-card-head" style="margin-top:0.5rem;"><h2>{html.escape(str(guide_data.get("form_title", "Paper Form")))}</h2>'
@@ -1922,9 +1920,10 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
                 unsafe_allow_html=True,
             )
             st.caption(
-                "Review or edit any suggested box below before writing on your physical paper form."
+                "Use the extracted values below as a reference when filling your physical paper form by hand. "
+                "Boxes without data in your uploaded documents are left empty."
                 if filled_box_count > 0
-                else "Type directly into any box below if you want to draft your entries before filling the paper form."
+                else "Upload and verify your supporting documents in Step 2 to auto-fill matching fields here, or follow the box-by-box guidance below."
             )
             _non_en_langs_pg = [l for l in st.session_state.get("doc_detected_languages", []) if l and l != "English"]
             _lc_fields_pg = [str(f).replace("_", " ") for f in st.session_state.get("doc_low_confidence_fields", []) if str(f).strip()]
@@ -1935,17 +1934,16 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
                     else ""
                 )
                 _pg_suffix = (
-                    f"Please check the spelling of: <strong>{html.escape(', '.join(_lc_fields_pg))}</strong>."
+                    f"Please double-check the spelling of: <strong>{html.escape(', '.join(_lc_fields_pg))}</strong> before copying onto your paper form."
                     if _lc_fields_pg
-                    else "Please double-check English spellings in the editable boxes below."
+                    else "Please double-check English spellings below before copying onto your paper form."
                 )
                 st.markdown(
                     f'<div class="fds-alert fds-alert-info">{_pg_prefix}{_pg_suffix}</div>',
                     unsafe_allow_html=True,
                 )
 
-            edited_entries: list[dict[str, Any]] = []
-            for s_idx, (step, known_val) in enumerate(zip(steps_list, resolved_vals)):
+            for step, known_val in zip(steps_list, resolved_vals):
                 is_blank = bool(step.get("leave_blank"))
                 b_num = str(step.get("box_number", ""))
                 b_lbl = str(step.get("field_label", ""))
@@ -1962,43 +1960,31 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
                         '</div>',
                         unsafe_allow_html=True,
                     )
-                    edited_entries.append(
-                        {
-                            "box_number": b_num,
-                            "field_label": b_lbl,
-                            "what_to_write": b_desc,
-                            "leave_blank": True,
-                            "value": "",
-                        }
-                    )
-                else:
-                    item_cls = "ws-box-item ws-box-item-filled" if known_val else "ws-box-item"
-                    tag_lbl = "Suggested on device · Editable" if known_val else "Write here · Editable"
+                elif known_val:
                     st.markdown(
-                        f'<div class="{item_cls}" style="margin-bottom:0.25rem;">'
+                        '<div class="ws-box-item ws-box-item-filled">'
                         '<div class="ws-box-head">'
                         f'<span class="ws-box-title">Box {html.escape(b_num)} — {html.escape(b_lbl)}</span>'
-                        f'<span class="ws-tag-write">{tag_lbl}</span>'
+                        '<span class="ws-tag-write">From your documents</span>'
+                        '</div>'
+                        '<div class="ws-box-value">'
+                        '<span class="ws-box-value-k">Write:</span>'
+                        f'<span class="ws-box-value-v">{html.escape(known_val)}</span>'
                         '</div>'
                         f'<div class="ws-box-desc">{html.escape(b_desc)}</div>'
                         '</div>',
                         unsafe_allow_html=True,
                     )
-                    box_val = st.text_input(
-                        f"Box {b_num} — {b_lbl}",
-                        value=known_val,
-                        placeholder="Type or edit what to write in this box...",
-                        label_visibility="collapsed",
-                        key=f"paper_box_v{guide_ver}_p{prefill_ver}_{s_idx}",
-                    )
-                    edited_entries.append(
-                        {
-                            "box_number": b_num,
-                            "field_label": b_lbl,
-                            "what_to_write": b_desc,
-                            "leave_blank": False,
-                            "value": box_val.strip(),
-                        }
+                else:
+                    st.markdown(
+                        '<div class="ws-box-item">'
+                        '<div class="ws-box-head">'
+                        f'<span class="ws-box-title">Box {html.escape(b_num)} — {html.escape(b_lbl)}</span>'
+                        '<span class="ws-tag-blank">Fill by hand</span>'
+                        '</div>'
+                        f'<div class="ws-box-desc">{html.escape(b_desc)}</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
                     )
 
             office_boxes = guide_data.get("office_use_boxes") or []
@@ -2012,73 +1998,6 @@ def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> N
                 st.markdown("**Counter tips:**")
                 for tip in tips:
                     st.write(f"• {tip}")
-
-            summary_lines = [f"{guide_data.get('form_title', 'Paper Form')} — Filled Box Guide"]
-            for ent in edited_entries:
-                if ent["leave_blank"]:
-                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): [LEAVE BLANK — Office Use]")
-                elif ent["value"]:
-                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): {ent['value']}")
-                else:
-                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): {ent['what_to_write']}")
-            generated_text = "\n".join(summary_lines)
-
-            with st.expander("Review or edit final generated guide text"):
-                st.text_area(
-                    "Editable generated output",
-                    value=generated_text,
-                    height=220,
-                    key=f"paper_guide_outcome_v{guide_ver}_p{prefill_ver}_{hash(generated_text)}",
-                )
-
-            if st.button("Prepare print-ready filled guide (PDF)", type="primary", use_container_width=True, key="gen_paper_guide_pdf"):
-                guide_title = str(guide_data.get("form_title", "Paper Form"))
-                guide_fname = f"servelanka_{service_name.lower().replace(' ', '_')}_guide.pdf"
-                with _FrostedLoader(
-                    title="Preparing your print-ready guide",
-                    step_text="Building your personalized box-by-box PDF guide...",
-                    icon="pdf",
-                    footnote="Generated privately in local RAM",
-                    progress=25,
-                    stage="Building PDF",
-                ) as loader:
-                    pdf_out = generate_paper_form_guide_pdf(
-                        form_title=guide_title,
-                        service_name=service_name,
-                        filled_boxes=edited_entries,
-                        office_use_boxes=office_boxes,
-                        tips=tips,
-                    )
-                    st.session_state["paper_guide_pdf_bytes"] = pdf_out
-                    _open_pdf_preview_with_loader(
-                        pdf_bytes=pdf_out,
-                        file_name=guide_fname,
-                        title=f"{guide_title} — Personalized Guide",
-                        subtitle="Copy these verified entries onto the official paper form using a black or blue pen.",
-                        loader=loader,
-                    )
-
-            if st.session_state.get("paper_guide_pdf_bytes"):
-                pg_fname = f"servelanka_{service_name.lower().replace(' ', '_')}_guide.pdf"
-                pg_b1, pg_b2 = st.columns(2, gap="small")
-                with pg_b1:
-                    if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_paper_guide_pdf"):
-                        _open_pdf_preview_with_loader(
-                            pdf_bytes=st.session_state["paper_guide_pdf_bytes"],
-                            file_name=pg_fname,
-                            title=f"{guide_data.get('form_title', 'Paper Form')} — Personalized Guide",
-                            subtitle="Copy these verified entries onto the official paper form using a black or blue pen.",
-                        )
-                with pg_b2:
-                    st.download_button(
-                        label="⬇ Download PDF",
-                        data=st.session_state["paper_guide_pdf_bytes"],
-                        file_name=pg_fname,
-                        mime="application/pdf",
-                        type="secondary",
-                        use_container_width=True,
-                        key="dl_paper_guide_pdf",
-                    )
 
 
 def _render_law_only_view(
