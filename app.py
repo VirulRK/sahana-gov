@@ -362,12 +362,65 @@ _UNIFIED_ASK_COMPONENT = st.components.v2.component(
     js=_UNIFIED_ASK_JS,
 )
 
+_PWA_HEAD_JS = """
+export default function(component) {
+  const { parentElement } = component;
+  const host = (parentElement && parentElement.host) ? parentElement.host : parentElement;
+  const container = host && host.closest ? host.closest('[data-testid="stElementContainer"]') : null;
+  if (container) {
+    container.style.display = 'none';
+    container.style.margin = '0';
+    container.style.padding = '0';
+  }
+
+  const head = document.head;
+  if (!head) return;
+
+  const ensureLink = (rel, attrs) => {
+    let el = head.querySelector(`link[rel="${rel}"]`);
+    if (!el) {
+      el = document.createElement('link');
+      el.rel = rel;
+      head.appendChild(el);
+    }
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+  };
+
+  const ensureMeta = (name, content) => {
+    let el = head.querySelector(`meta[name="${name}"]`);
+    if (!el) {
+      el = document.createElement('meta');
+      el.name = name;
+      head.appendChild(el);
+    }
+    el.content = content;
+  };
+
+  ensureLink('manifest', { href: '/app/static/manifest.json' });
+  ensureLink('apple-touch-icon', { sizes: '180x180', href: '/app/static/apple-touch-icon.png' });
+  ensureMeta('theme-color', '#16467A');
+  ensureMeta('mobile-web-app-capable', 'yes');
+  ensureMeta('apple-mobile-web-app-capable', 'yes');
+  ensureMeta('apple-mobile-web-app-status-bar-style', 'default');
+  ensureMeta('apple-mobile-web-app-title', 'Serve Lanka');
+}
+"""
+
+_PWA_HEAD_COMPONENT = st.components.v2.component(
+    "sahanagov_pwa_head",
+    html="",
+    js=_PWA_HEAD_JS,
+)
+
+_PWA_ICON_PATH = Path("static/icon-192.png")
 st.set_page_config(
     page_title="Serve Lanka — Citizen Preparation Assistant",
-    page_icon=None,
+    page_icon=str(_PWA_ICON_PATH) if _PWA_ICON_PATH.exists() else None,
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+_PWA_HEAD_COMPONENT(key="sahanagov_pwa_head")
 
 # Load LifeSG FDS civic design system from styles.css
 with open("styles.css", encoding="utf-8") as _css_file:
