@@ -764,7 +764,7 @@ def generate_application_pdf(
         leftMargin=18 * mm,
         topMargin=16 * mm,
         bottomMargin=16 * mm,
-        title=f"SahanaGov Application Summary - {service_name}",
+        title=f"Serve Lanka Application Summary - {service_name}",
     )
 
     styles = getSampleStyleSheet()
@@ -813,7 +813,7 @@ def generate_application_pdf(
     story.append(Paragraph(f"Citizen Application Packet: {_safe(service_name, 'Government Service')}", title_style))
     story.append(
         Paragraph(
-            f"Prepared via SahanaGov | Date: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            f"Prepared via Serve Lanka | Date: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
             subtitle_style,
         )
     )
@@ -869,5 +869,155 @@ def generate_application_pdf(
         )
     )
 
+    doc.build(story)
+    return buffer.getvalue()
+
+
+def generate_paper_form_guide_pdf(
+    form_title: str,
+    service_name: str,
+    filled_boxes: list[dict[str, Any]],
+    office_use_boxes: list[str] | None = None,
+    tips: list[str] | None = None,
+) -> bytes:
+    """
+    Generate a clean, print-ready A4 cheat-sheet PDF from the citizen's editable
+    Blank Paper Form Guide (preserving every user-edited value locally in RAM).
+    """
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=16 * mm,
+        leftMargin=16 * mm,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
+        title=f"Serve Lanka Filled Form Guide - {form_title}",
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "PaperGuideTitle",
+        parent=styles["Heading1"],
+        fontSize=14.5,
+        leading=18,
+        textColor=colors.HexColor("#0F2C59"),
+        spaceAfter=4,
+    )
+    subtitle_style = ParagraphStyle(
+        "PaperGuideSub",
+        parent=styles["Normal"],
+        fontSize=9.2,
+        leading=13,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=6,
+    )
+    section_style = ParagraphStyle(
+        "PaperGuideSec",
+        parent=styles["Heading2"],
+        fontSize=11,
+        leading=14,
+        textColor=colors.HexColor("#0F2C59"),
+        spaceBefore=10,
+        spaceAfter=5,
+    )
+    cell_bold = ParagraphStyle(
+        "PaperCellBold",
+        parent=styles["Normal"],
+        fontSize=9,
+        leading=12.5,
+        textColor=colors.HexColor("#1E293B"),
+    )
+    cell_text = ParagraphStyle(
+        "PaperCellText",
+        parent=styles["Normal"],
+        fontSize=9,
+        leading=12.5,
+        textColor=colors.HexColor("#334155"),
+    )
+    footer_style = ParagraphStyle(
+        "PaperFooter",
+        parent=styles["Normal"],
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#64748B"),
+    )
+
+    story: list[Any] = []
+    story.append(Paragraph("SERVE LANKA — PERSONALIZED PAPER FORM FILLING GUIDE", subtitle_style))
+    story.append(Paragraph(_safe(form_title, "Paper Form Guide"), title_style))
+    story.append(
+        Paragraph(
+            f"Service: {_safe(service_name, 'Government Service')} | Prepared: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            subtitle_style,
+        )
+    )
+    story.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#0F2C59")))
+    story.append(Spacer(1, 8))
+
+    rows: list[list[Any]] = [
+        [
+            Paragraph("<b>Box</b>", cell_bold),
+            Paragraph("<b>Field</b>", cell_bold),
+            Paragraph("<b>What to Write (Your Editable Entries)</b>", cell_bold),
+        ]
+    ]
+    for item in filled_boxes:
+        b_num = _safe(item.get("box_number"), "-")
+        b_lbl = _safe(item.get("field_label"), "Field")
+        if item.get("leave_blank"):
+            val_para = Paragraph("<b>LEAVE BLANK (For Office Use Only)</b>", cell_text)
+        else:
+            user_val = str(item.get("value") or "").strip()
+            guide_txt = str(item.get("what_to_write") or "").strip()
+            if user_val:
+                val_para = Paragraph(
+                    f"<b>{_safe(user_val)}</b><br/><font color='#64748B' size='8'>{_safe(guide_txt, '')}</font>",
+                    cell_text,
+                )
+            else:
+                val_para = Paragraph(
+                    f"<font color='#64748B'>{_safe(guide_txt, 'Fill manually on paper form')}</font>",
+                    cell_text,
+                )
+        rows.append([Paragraph(f"<b>{b_num}</b>", cell_bold), Paragraph(b_lbl, cell_text), val_para])
+
+    table = Table(rows, colWidths=[16 * mm, 54 * mm, 108 * mm], repeatRows=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EBF5FF")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#0F2C59")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(table)
+
+    if office_use_boxes:
+        story.append(Paragraph("Do Not Fill (Office Use Only)", section_style))
+        story.append(Paragraph(_safe(", ".join(office_use_boxes)), cell_text))
+
+    if tips:
+        story.append(Paragraph("Counter Tips", section_style))
+        for tip in tips:
+            story.append(Paragraph(f"• {_safe(tip)}", cell_text))
+            story.append(Spacer(1, 2))
+
+    story.append(Spacer(1, 12))
+    story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#CBD5E1")))
+    story.append(Spacer(1, 4))
+    story.append(
+        Paragraph(
+            "Generated privately in browser/local RAM (Zero-Retention PDPA aligned). "
+            "Copy these verified entries onto the official paper form using a black or blue pen.",
+            footer_style,
+        )
+    )
     doc.build(story)
     return buffer.getvalue()

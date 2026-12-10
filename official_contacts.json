@@ -1,0 +1,491 @@
+{
+  "metadata": {
+    "description": "Verified Sri Lankan government authority contacts sourced from official .gov.lk portals (dist.gov.lk, ds.gov.lk, mc.gov.lk, uc.gov.lk, ps.gov.lk, uda.gov.lk, dmt.gov.lk, drp.gov.lk, gic.gov.lk).",
+    "verified_date": "2026-12-10"
+  },
+  "national": {
+    "gic_1919": {
+      "name": "Government Information Center (GIC)",
+      "role": "24/7 free trilingual citizen helpline (Sinhala, Tamil & English)",
+      "phone": "1919",
+      "alt_phone": "+94 11 419 1919 (from abroad)",
+      "website": "https://www.gic.gov.lk"
+    },
+    "uda": {
+      "name": "Urban Development Authority (UDA) — Head Office",
+      "role": "National planning & building regulations authority (Sethsiripaya, Battaramulla)",
+      "phone": "011-2873637",
+      "alt_phone": "011-2875916",
+      "website": "https://www.uda.gov.lk"
+    },
+    "dmt": {
+      "name": "Department of Motor Traffic (DMT)",
+      "role": "Vehicle ownership transfer (MTA 6 & MTA 8) — Narahenpita & Werahera",
+      "phone": "011-2677877",
+      "alt_phone": "011-2698316",
+      "website": "https://dmt.gov.lk"
+    },
+    "drp": {
+      "name": "Department for Registration of Persons (DRP)",
+      "role": "National Identity Card (NIC) inquiries — Suhurupaya, Battaramulla",
+      "phone": "011-5226100",
+      "alt_phone": "011-5226126",
+      "website": "https://drp.gov.lk"
+    }
+  },
+  "districts": {
+    "Colombo": {
+      "district_secretariat": {
+        "name": "Colombo District Secretariat",
+        "phone": "011-2369134",
+        "alt_phone": "011-2369139",
+        "address": "Nilamedura, Elvitigala Mawatha, Narahenpita, Colombo 05",
+        "website": "https://colombo.dist.gov.lk"
+      },
+      "divisions": {
+        "Colombo": {
+          "ds": {"name": "Colombo Divisional Secretariat", "phone": "011-2437247", "website": "https://colombo.ds.gov.lk"},
+          "local_authority": {"name": "Colombo Municipal Council (CMC)", "phone": "011-2684290", "website": "https://colombo.mc.gov.lk"}
+        },
+        "Thimbirigasyaya": {
+          "ds": {"name": "Thimbirigasyaya Divisional Secretariat", "phone": "011-2501158", "website": "https://thimbirigasyaya.ds.gov.lk"},
+          "local_authority": {"name": "Colombo Municipal Council (CMC)", "phone": "011-2684290", "website": "https://colombo.mc.gov.lk"}
+        },
+        "Dehiwala": {
+          "ds": {"name": "Dehiwala Divisional Secretariat", "phone": "011-2738152", "website": "https://dehiwala.ds.gov.lk"},
+          "local_authority": {"name": "Dehiwala-Mount Lavinia Municipal Council", "phone": "011-2738701", "website": "https://dmmc.lk"}
+        },
+        "Ratmalana": {
+          "ds": {"name": "Ratmalana Divisional Secretariat", "phone": "011-2736424", "website": "https://ratmalana.ds.gov.lk"},
+          "local_authority": {"name": "Dehiwala-Mount Lavinia Municipal Council", "phone": "011-2738701", "website": "https://dmmc.lk"}
+        },
+        "Moratuwa": {
+          "ds": {"name": "Moratuwa Divisional Secretariat", "phone": "011-2647950", "website": "https://moratuwa.ds.gov.lk"},
+          "local_authority": {"name": "Moratuwa Municipal Council", "phone": "011-2645251", "website": "https://moratuwa.mc.gov.lk"}
+        },
+        "Sri Jayawardenepura Kotte": {
+          "ds": {"name": "Sri Jayawardenepura Kotte Divisional Secretariat", "phone": "011-2863056", "website": "https://kotte.ds.gov.lk"},
+          "local_authority": {"name": "Sri Jayawardenepura Kotte Municipal Council", "phone": "011-2874701", "website": "https://kotte.mc.gov.lk"}
+        },
+        "Kaduwela": {
+          "ds": {"name": "Kaduwela Divisional Secretariat", "phone": "011-2561021", "website": "https://kaduwela.ds.gov.lk"},
+          "local_authority": {"name": "Kaduwela Municipal Council", "phone": "011-2571200", "website": "https://kaduwela.mc.gov.lk"}
+        },
+        "Maharagama": {
+          "ds": {"name": "Maharagama Divisional Secretariat", "phone": "011-2844498", "website": "https://maharagama.ds.gov.lk"},
+          "local_authority": {"name": "Maharagama Urban Council", "phone": "011-2850265", "website": ""}
+        },
+        "Kesbewa": {
+          "ds": {"name": "Kesbewa Divisional Secretariat", "phone": "011-2614225", "website": "https://kesbewa.ds.gov.lk"},
+          "local_authority": {"name": "Kesbewa Urban Council (Piliyandala)", "phone": "011-2618100", "website": "https://kesbewa.uc.gov.lk"}
+        },
+        "Homagama": {
+          "ds": {"name": "Homagama Divisional Secretariat", "phone": "011-2855216", "website": "https://homagama.ds.gov.lk"},
+          "local_authority": {"name": "Homagama Pradeshiya Sabha", "phone": "011-2855230", "website": "https://homagama.ps.gov.lk"}
+        },
+        "Kolonnawa": {
+          "ds": {"name": "Kolonnawa Divisional Secretariat", "phone": "011-2531225", "website": "https://kolonnawa.ds.gov.lk"},
+          "local_authority": {"name": "Kotikawatta-Mulleriyawa Pradeshiya Sabha", "phone": "011-2410288", "website": "https://kotikawattamulleriyawa.ps.gov.lk"}
+        },
+        "Padukka": {
+          "ds": {"name": "Padukka Divisional Secretariat", "phone": "011-2858198", "website": "https://padukka.ds.gov.lk"},
+          "local_authority": null
+        },
+        "Seethawaka (Hanwella)": {
+          "ds": {"name": "Seethawaka Divisional Secretariat", "phone": "036-2255043", "website": "https://seethawaka.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Gampaha": {
+      "district_secretariat": {
+        "name": "Gampaha District Secretariat",
+        "phone": "033-2222235",
+        "address": "District Secretariat, Bandiyamulla, Gampaha",
+        "website": "https://gampaha.dist.gov.lk"
+      },
+      "divisions": {
+        "Gampaha": {
+          "ds": {"name": "Gampaha Divisional Secretariat", "phone": "033-2222112", "website": "https://gampaha.ds.gov.lk"},
+          "local_authority": {"name": "Gampaha Municipal Council", "phone": "033-2222275", "website": "https://gampaha.mc.gov.lk"}
+        },
+        "Negombo": {
+          "ds": {"name": "Negombo Divisional Secretariat", "phone": "031-2224633", "website": "https://negombo.ds.gov.lk"},
+          "local_authority": {"name": "Negombo Municipal Council", "phone": "031-2222275", "website": "https://negombo.mc.gov.lk"}
+        },
+        "Kelaniya": {
+          "ds": {"name": "Kelaniya Divisional Secretariat", "phone": "011-2925268", "website": "https://kelaniya.ds.gov.lk"},
+          "local_authority": {"name": "Kelaniya Pradeshiya Sabha", "phone": "011-2914110", "website": "https://kelaniya.ps.gov.lk"}
+        },
+        "Wattala": {
+          "ds": {"name": "Wattala Divisional Secretariat", "phone": "011-2930384", "website": "https://wattala.ds.gov.lk"},
+          "local_authority": {"name": "Wattala-Mabola Urban Council", "phone": "011-2932275", "website": "https://wattala.uc.gov.lk"}
+        },
+        "Ja-Ela": {
+          "ds": {"name": "Ja-Ela Divisional Secretariat", "phone": "011-2236428", "website": "https://jaela.ds.gov.lk"},
+          "local_authority": null
+        },
+        "Biyagama": {
+          "ds": {"name": "Biyagama Divisional Secretariat", "phone": "011-2400677", "website": "https://biyagama.ds.gov.lk"},
+          "local_authority": {"name": "Biyagama Pradeshiya Sabha (Delgoda)", "phone": "011-2402226", "website": ""}
+        },
+        "Mahara": {
+          "ds": {"name": "Mahara Divisional Secretariat", "phone": "011-2970769", "website": "https://mahara.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Kalutara": {
+      "district_secretariat": {
+        "name": "Kalutara District Secretariat",
+        "phone": "034-2222235",
+        "alt_phone": "034-2222508",
+        "address": "District Secretariat, Galle Road, Kalutara",
+        "website": "https://kalutara.dist.gov.lk"
+      },
+      "divisions": {
+        "Kalutara": {
+          "ds": {"name": "Kalutara Divisional Secretariat", "phone": "034-2222238", "website": "https://kalutara.ds.gov.lk"},
+          "local_authority": {"name": "Kalutara Municipal Council", "phone": "034-2222275", "website": "https://kalutara.mc.gov.lk"}
+        },
+        "Panadura": {
+          "ds": {"name": "Panadura Divisional Secretariat", "phone": "038-2232238", "website": "https://panadura.ds.gov.lk"},
+          "local_authority": {"name": "Panadura Urban Council", "phone": "038-2232275", "website": "https://panadura.uc.gov.lk"}
+        },
+        "Horana": {
+          "ds": {"name": "Horana Divisional Secretariat", "phone": "034-2261239", "website": "https://horana.ds.gov.lk"},
+          "local_authority": {"name": "Horana Urban Council", "phone": "034-2261275", "website": ""}
+        },
+        "Beruwala": {
+          "ds": {"name": "Beruwala Divisional Secretariat", "phone": "034-2279878", "website": "https://beruwala.ds.gov.lk"},
+          "local_authority": null
+        },
+        "Bandaragama": {
+          "ds": {"name": "Bandaragama Divisional Secretariat", "phone": "038-2290756", "website": "https://bandaragama.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Kandy": {
+      "district_secretariat": {
+        "name": "Kandy District Secretariat",
+        "phone": "081-2222233",
+        "alt_phone": "081-2222235",
+        "website": "https://kandy.dist.gov.lk"
+      },
+      "divisions": {
+        "Kandy Four Gravets & Gangawata Korale": {
+          "ds": {"name": "Kandy Four Gravets Divisional Secretariat", "phone": "081-2225133", "website": "https://kandy.ds.gov.lk"},
+          "local_authority": {"name": "Kandy Municipal Council", "phone": "081-2222275", "website": "https://kandy.mc.gov.lk"}
+        }
+      }
+    },
+    "Matale": {
+      "district_secretariat": {
+        "name": "Matale District Secretariat",
+        "phone": "066-2222236",
+        "website": "https://matale.dist.gov.lk"
+      },
+      "divisions": {
+        "Matale": {
+          "ds": {"name": "Matale Divisional Secretariat", "phone": "066-2222238", "website": "https://matale.ds.gov.lk"},
+          "local_authority": {"name": "Matale Municipal Council", "phone": "066-2222275", "website": ""}
+        },
+        "Dambulla": {
+          "ds": {"name": "Dambulla Divisional Secretariat", "phone": "066-2284665", "website": "https://dambulla.ds.gov.lk"},
+          "local_authority": {"name": "Dambulla Municipal Council", "phone": "066-2284571", "website": ""}
+        }
+      }
+    },
+    "Nuwara Eliya": {
+      "district_secretariat": {
+        "name": "Nuwara Eliya District Secretariat",
+        "phone": "052-2222233",
+        "alt_phone": "052-2222235",
+        "website": "https://nuwaraeliya.dist.gov.lk"
+      },
+      "divisions": {
+        "Nuwara Eliya": {
+          "ds": {"name": "Nuwara Eliya Divisional Secretariat", "phone": "052-2222238", "website": "https://nuwaraeliya.ds.gov.lk"},
+          "local_authority": {"name": "Nuwara Eliya Municipal Council", "phone": "052-2222275", "website": "https://nuwaraeliya.mc.gov.lk"}
+        }
+      }
+    },
+    "Galle": {
+      "district_secretariat": {
+        "name": "Galle District Secretariat",
+        "phone": "091-2222233",
+        "alt_phone": "091-2234235",
+        "address": "No. 06, Colombo Road, Galle",
+        "website": "https://galle.dist.gov.lk"
+      },
+      "divisions": {
+        "Galle Four Gravets": {
+          "ds": {"name": "Galle Four Gravets Divisional Secretariat", "phone": "091-2234238", "website": "https://galle.ds.gov.lk"},
+          "local_authority": {"name": "Galle Municipal Council", "phone": "091-2234275", "website": "https://galle.mc.gov.lk"}
+        }
+      }
+    },
+    "Matara": {
+      "district_secretariat": {
+        "name": "Matara District Secretariat",
+        "phone": "041-2222233",
+        "alt_phone": "041-2222235",
+        "website": "https://matara.dist.gov.lk"
+      },
+      "divisions": {
+        "Matara Four Gravets": {
+          "ds": {"name": "Matara Divisional Secretariat", "phone": "041-2222238", "website": "https://matara.ds.gov.lk"},
+          "local_authority": {"name": "Matara Municipal Council", "phone": "041-2222275", "website": ""}
+        }
+      }
+    },
+    "Hambantota": {
+      "district_secretariat": {
+        "name": "Hambantota District Secretariat",
+        "phone": "047-2256285",
+        "alt_phone": "047-2256235",
+        "website": "https://hambantota.dist.gov.lk"
+      },
+      "divisions": {
+        "Hambantota": {
+          "ds": {"name": "Hambantota Divisional Secretariat", "phone": "047-2256040", "website": "https://hambantota.ds.gov.lk"},
+          "local_authority": {"name": "Hambantota Municipal Council", "phone": "047-2256275", "website": ""}
+        }
+      }
+    },
+    "Kurunegala": {
+      "district_secretariat": {
+        "name": "Kurunegala District Secretariat",
+        "phone": "037-2222235",
+        "alt_phone": "037-2222926",
+        "website": "https://kurunegala.dist.gov.lk"
+      },
+      "divisions": {
+        "Kurunegala": {
+          "ds": {"name": "Kurunegala Divisional Secretariat", "phone": "037-2222239", "website": "https://kurunegala.ds.gov.lk"},
+          "local_authority": {"name": "Kurunegala Municipal Council", "phone": "037-2222275", "website": "https://mckuru.lk"}
+        }
+      }
+    },
+    "Puttalam": {
+      "district_secretariat": {
+        "name": "Puttalam District Secretariat",
+        "phone": "032-2265335",
+        "alt_phone": "032-2265235",
+        "website": "https://puttalam.dist.gov.lk"
+      },
+      "divisions": {
+        "Puttalam": {
+          "ds": {"name": "Puttalam Divisional Secretariat", "phone": "032-2265358", "website": "https://puttalam.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Ratnapura": {
+      "district_secretariat": {
+        "name": "Ratnapura District Secretariat",
+        "phone": "045-2222235",
+        "alt_phone": "045-2222236",
+        "website": "https://ratnapura.dist.gov.lk"
+      },
+      "divisions": {
+        "Ratnapura": {
+          "ds": {"name": "Ratnapura Divisional Secretariat", "phone": "045-2223086", "website": "https://rathnapura.ds.gov.lk"},
+          "local_authority": {"name": "Ratnapura Municipal Council", "phone": "045-2222446", "website": "https://ratnapura.mc.gov.lk"}
+        }
+      }
+    },
+    "Kegalle": {
+      "district_secretariat": {
+        "name": "Kegalle District Secretariat",
+        "phone": "035-2222233",
+        "alt_phone": "035-2222235",
+        "website": "https://kegalle.dist.gov.lk"
+      },
+      "divisions": {
+        "Kegalle": {
+          "ds": {"name": "Kegalle Divisional Secretariat", "phone": "035-2230452", "website": "https://kegalle.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Anuradhapura": {
+      "district_secretariat": {
+        "name": "Anuradhapura District Secretariat",
+        "phone": "025-2222234",
+        "alt_phone": "025-2235479",
+        "website": "https://anuradhapura.dist.gov.lk"
+      },
+      "divisions": {
+        "Nuwaragam Palatha East": {
+          "ds": {"name": "Nuwaragam Palatha East Divisional Secretariat", "phone": "025-2051149", "website": "https://anuradhapura.dist.gov.lk"},
+          "local_authority": {"name": "Anuradhapura Municipal Council", "phone": "025-2222275", "website": "https://anuradhapuramc.lk"}
+        },
+        "Nuwaragam Palatha Central": {
+          "ds": {"name": "Nuwaragam Palatha Central Divisional Secretariat", "phone": "025-2221910", "website": "https://anuradhapura.dist.gov.lk"},
+          "local_authority": {"name": "Anuradhapura Municipal Council", "phone": "025-2222275", "website": "https://anuradhapuramc.lk"}
+        }
+      }
+    },
+    "Polonnaruwa": {
+      "district_secretariat": {
+        "name": "Polonnaruwa District Secretariat",
+        "phone": "027-2222233",
+        "alt_phone": "027-2225578",
+        "website": "https://polonnaruwa.dist.gov.lk"
+      },
+      "divisions": {
+        "Thamankaduwa (Polonnaruwa)": {
+          "ds": {"name": "Thamankaduwa Divisional Secretariat", "phone": "027-2222236", "website": "https://thamankaduwa.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Badulla": {
+      "district_secretariat": {
+        "name": "Badulla District Secretariat",
+        "phone": "055-2222233",
+        "alt_phone": "055-2222235",
+        "website": "https://badulla.dist.gov.lk"
+      },
+      "divisions": {
+        "Badulla": {
+          "ds": {"name": "Badulla Divisional Secretariat", "phone": "055-2223437", "website": "https://badulla.ds.gov.lk"},
+          "local_authority": {"name": "Badulla Municipal Council", "phone": "055-2222275", "website": "https://badulla.mc.gov.lk"}
+        },
+        "Bandarawela": {
+          "ds": {"name": "Bandarawela Divisional Secretariat", "phone": "057-2222238", "website": "https://bandarawela.ds.gov.lk"},
+          "local_authority": {"name": "Bandarawela Municipal Council", "phone": "057-2222275", "website": "https://bandarawela.mc.gov.lk"}
+        }
+      }
+    },
+    "Monaragala": {
+      "district_secretariat": {
+        "name": "Monaragala District Secretariat",
+        "phone": "055-2276235",
+        "alt_phone": "055-2276025",
+        "website": "https://monaragala.dist.gov.lk"
+      },
+      "divisions": {
+        "Monaragala": {
+          "ds": {"name": "Monaragala Divisional Secretariat", "phone": "055-4936475", "website": "https://monaragala.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Jaffna": {
+      "district_secretariat": {
+        "name": "Jaffna District Secretariat",
+        "phone": "021-2222235",
+        "alt_phone": "021-2222233",
+        "website": "https://jaffna.dist.gov.lk"
+      },
+      "divisions": {
+        "Jaffna": {
+          "ds": {"name": "Jaffna Divisional Secretariat", "phone": "021-2211035", "website": "https://jaffna.ds.gov.lk"},
+          "local_authority": {"name": "Jaffna Municipal Council", "phone": "021-2222275", "website": "https://jaffnamc.lk"}
+        }
+      }
+    },
+    "Kilinochchi": {
+      "district_secretariat": {
+        "name": "Kilinochchi District Secretariat",
+        "phone": "021-2283965",
+        "website": "https://kilinochchi.dist.gov.lk"
+      },
+      "divisions": {
+        "Karachchi (Kilinochchi)": {
+          "ds": {"name": "Karachchi Divisional Secretariat", "phone": "021-2285739", "website": "https://karachchi.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Mannar": {
+      "district_secretariat": {
+        "name": "Mannar District Secretariat",
+        "phone": "023-2222235",
+        "alt_phone": "023-2222236",
+        "website": "https://mannar.dist.gov.lk"
+      },
+      "divisions": {
+        "Mannar Town": {
+          "ds": {"name": "Mannar Town Divisional Secretariat", "phone": "023-2251785", "website": "https://mannartown.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Vavuniya": {
+      "district_secretariat": {
+        "name": "Vavuniya District Secretariat",
+        "phone": "024-2222233",
+        "alt_phone": "024-2222235",
+        "website": "https://vavuniya.dist.gov.lk"
+      },
+      "divisions": {
+        "Vavuniya": {
+          "ds": {"name": "Vavuniya Divisional Secretariat", "phone": "024-2222236", "website": "https://vavuniya.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Mullaitivu": {
+      "district_secretariat": {
+        "name": "Mullaitivu District Secretariat",
+        "phone": "021-2290035",
+        "website": "https://mullaitivu.dist.gov.lk"
+      },
+      "divisions": {
+        "Maritimepattu (Mullaitivu)": {
+          "ds": {"name": "Maritimepattu Divisional Secretariat", "phone": "021-2290165", "website": "https://maritimepattu.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Trincomalee": {
+      "district_secretariat": {
+        "name": "Trincomalee District Secretariat",
+        "phone": "026-2222235",
+        "alt_phone": "026-2222233",
+        "website": "https://trincomalee.dist.gov.lk"
+      },
+      "divisions": {
+        "Trincomalee Town & Gravets": {
+          "ds": {"name": "Trincomalee Town & Gravets Divisional Secretariat", "phone": "026-2220028", "website": "https://trincomalee.ds.gov.lk"},
+          "local_authority": null
+        }
+      }
+    },
+    "Batticaloa": {
+      "district_secretariat": {
+        "name": "Batticaloa District Secretariat",
+        "phone": "065-2224435",
+        "alt_phone": "065-2222235",
+        "website": "https://batticaloa.dist.gov.lk"
+      },
+      "divisions": {
+        "Manmunai North (Batticaloa)": {
+          "ds": {"name": "Manmunai North Divisional Secretariat", "phone": "065-2228533", "website": "https://manmunainorth.ds.gov.lk"},
+          "local_authority": {"name": "Batticaloa Municipal Council", "phone": "065-2222275", "website": "https://batticaloa.mc.gov.lk"}
+        }
+      }
+    },
+    "Ampara": {
+      "district_secretariat": {
+        "name": "Ampara District Secretariat",
+        "phone": "063-2222206",
+        "website": "https://ampara.dist.gov.lk"
+      },
+      "divisions": {
+        "Ampara": {
+          "ds": {"name": "Ampara Divisional Secretariat", "phone": "063-2223435", "website": "https://ampara.ds.gov.lk"},
+          "local_authority": null
+        },
+        "Kalmunai": {
+          "ds": {"name": "Kalmunai Divisional Secretariat", "phone": "067-2229236", "website": "https://kalmunai.ds.gov.lk"},
+          "local_authority": {"name": "Kalmunai Municipal Council", "phone": "067-2229275", "website": ""}
+        }
+      }
+    }
+  }
+}

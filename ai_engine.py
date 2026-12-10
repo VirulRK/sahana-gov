@@ -29,6 +29,7 @@ from pypdf import PdfReader
 load_dotenv()
 
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+VISION_MODEL_NAME = os.getenv("GEMINI_VISION_MODEL", "").strip()
 _FALLBACK_ENV = os.getenv(
     "GEMINI_FALLBACK_MODELS",
     "gemini-3.5-flash-lite,gemini-3.5-flash",
@@ -178,8 +179,8 @@ def _get_scanned_pdf_text_or_part(client: genai.Client | None, pdf_path: Path) -
     return types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf")
 
 
-def _shrink_image_for_vision(image_bytes: bytes, max_dim: int = 1200, quality: int = 82) -> bytes:
-    """Resize & compress redacted JPEG bytes in memory for faster Vision upload & processing."""
+def _shrink_image_for_vision(image_bytes: bytes, max_dim: int = 2200, quality: int = 92) -> bytes:
+    """Resize & compress redacted JPEG bytes while preserving fine Sinhala/Tamil diacritics."""
     try:
         img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         if max(img.size) > max_dim:
@@ -195,7 +196,7 @@ def _get_client() -> genai.Client:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise ValueError(
-            "GEMINI_API_KEY is not set. Add it to your .env file before running SahanaGov."
+            "GEMINI_API_KEY is not set. Add it to your .env file before running Serve Lanka."
         )
     return genai.Client(
         api_key=api_key,
@@ -340,10 +341,18 @@ def _generate_with_retry_and_fallback(
     contents: list[Any],
     config: types.GenerateContentConfig,
     retries_per_model: int = 2,
+    prefer_high_accuracy: bool = False,
 ) -> Any:
-    """Call Gemini with automatic retry and failover to gemini-3.5-flash-lite."""
+    """Call Gemini with automatic retry and failover (preferring full models before lite for Sinhala/Tamil Vision)."""
     candidates: list[str] = []
-    for m in [MODEL_NAME, *FALLBACK_MODELS]:
+    if prefer_high_accuracy:
+        non_lite = [m for m in FALLBACK_MODELS if "lite" not in m.lower()]
+        lite = [m for m in FALLBACK_MODELS if "lite" in m.lower()]
+        ordered = [VISION_MODEL_NAME, MODEL_NAME, *non_lite, *lite]
+    else:
+        ordered = [MODEL_NAME, *FALLBACK_MODELS]
+
+    for m in ordered:
         if m and m not in candidates:
             candidates.append(m)
 
@@ -434,6 +443,60 @@ def transcribe_citizen_audio(
     return (response.text or "").strip()
 
 
+_SINGLISH_TOKENS = {
+    "mage", "watte", "watta", "kos", "kapanna", "kapana", "ona", "one", "geyak", "hadanna",
+    "adayam", "adayama", "sahathika", "sahathikaya", "wahana", "vahanaya", "pawaranna",
+    "thappa", "biththi", "biththiya", "mata", "karanna", "ganna", "kiyanna", "puluwanda",
+    "kohomada", "gaha", "gas", "balapathraya", "oppuwa", "grama", "niladhari", "pradeshiya",
+}
+_TANGLISH_TOKENS = {
+    "enakku", "venum", "vendum", "eppadi", "panrathu", "pannurathu", "maram", "vetta",
+    "vandi", "veedu", "suvar", "varumanam", "sanrithal", "sollunga", "mudiyuma",
+    "illa", "irukku", "panna", "kedaikkum", "vaanga", "vaanganum", "pala",
+}
+
+
+def _infer_input_language_for_auto(text: str) -> str | None:
+    """Detect Sinhala/Singlish -> 'Sinhala' or Tamil/Tanglish -> 'Tamil' from text."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if re.search(r"[\u0D80-\u0DFF]", raw):
+        return "Sinhala"
+    if re.search(r"[\u0B80-\u0BFF]", raw):
+        return "Tamil"
+    words = set(re.findall(r"[a-z]+", raw.lower()))
+    if len(words & _SINGLISH_TOKENS) >= 2 or ({"kos", "gas"} <= words) or ({"adayam", "sahathika"} <= words):
+        return "Sinhala"
+    if len(words & _TANGLISH_TOKENS) >= 2:
+        return "Tamil"
+    return None
+
+
+def _normalize_service_title(title: str, lang: str) -> str:
+    """Keep service titles clean in the target language without mixed parenthetical translations."""
+    clean = str(title or "").strip()
+    if not clean:
+        return clean
+    if lang == "Sinhala" and re.search(r"[\u0D80-\u0DFF]", clean):
+        # Strip trailing Latin-only parenthetical like "කොස් ගස් කැපීමේ බලපත්‍රය (Felling of Jak Trees)"
+        stripped = re.sub(r"\s*\([A-Za-z0-9\s/&,.\-–—]+\)\s*$", "", clean).strip()
+        if stripped and re.search(r"[\u0D80-\u0DFF]", stripped):
+            clean = stripped
+    elif lang == "Tamil" and re.search(r"[\u0B80-\u0BFF]", clean):
+        stripped = re.sub(r"\s*\([A-Za-z0-9\s/&,.\-–—]+\)\s*$", "", clean).strip()
+        if stripped and re.search(r"[\u0B80-\u0BFF]", stripped):
+            clean = stripped
+    elif lang == "English":
+        # Strip Singlish/Tanglish parenthetical transliterations like "(Kos Gas Kapamine Permaluma)"
+        low = clean.lower()
+        if any(tok in low for tok in ("kos gas", "kapamine", "kapanna", "permaluma", "adayam", "wahana")):
+            stripped = re.sub(r"\s*\([^)]*(?:kos|kap|adayam|wahana|gas)[^)]*\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+            if stripped:
+                clean = stripped
+    return clean
+
+
 def analyze_citizen_request(
     user_text: str | None = None,
     audio_bytes: bytes | None = None,
@@ -468,7 +531,7 @@ def analyze_citizen_request(
         raise ValueError("Could not detect clear speech in the recording. Please try speaking closer to the mic or typing.")
 
     audio_sig = hashlib.sha256(audio_bytes).hexdigest()[:16] if audio_bytes else ""
-    cache_key = f"{preferred_language}|{combined_query.lower()}|{audio_sig}"
+    cache_key = f"v2|{preferred_language}|{combined_query.lower()}|{audio_sig}"
     if cache_key in _ANALYSIS_CACHE:
         cached = dict(_ANALYSIS_CACHE[cache_key])
         if transcript:
@@ -478,19 +541,59 @@ def analyze_citizen_request(
     client = _get_client()
     pdf_parts = _load_official_pdf_parts(client, user_text=combined_query)
 
-    lang_rule = (
-        "Respond in plain, friendly language matching the CITIZEN'S spoken/written language—NEVER switch "
-        "languages just because an attached official PDF is in English or Sinhala. "
-        "(If the citizen spoke/wrote in English, respond in English; if Sinhala, respond in Sinhala; "
-        "if Tamil, respond in Tamil; if Singlish/Tanglish, respond in clear English with helpful local "
-        "terms like Grama Niladhari, Pradeshiya Sabha, Kos)."
-        if preferred_language == "Auto"
-        else f"IMPORTANT OUTPUT LANGUAGE: Write `service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, `law_summary`, `office_sequence`, `required_documents`, and `estimated_time` in clear, everyday **{preferred_language}** (keeping official Act names/numbers recognizable)."
-    )
+    if preferred_language in ("Sinhala", "Tamil", "English"):
+        effective_lang_mode = preferred_language
+    else:
+        effective_lang_mode = _infer_input_language_for_auto(combined_query) or "Auto"
+
+    if effective_lang_mode == "Sinhala":
+        lang_rule = (
+            "MANDATORY OUTPUT LANGUAGE — SINHALA (සිංහල) ONLY: "
+            "You MUST write `service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, "
+            "`law_summary`, `office_sequence`, `required_documents`, and `estimated_time` ENTIRELY in natural, everyday "
+            "Sinhala Unicode script (සිංහල) — EVEN IF the user query or attached official PDFs are in English. "
+            "Set `detected_language` to \"Sinhala\". "
+            "NEVER return English sentences for Boundary Wall or any other service when Sinhala is requested. "
+            "NEVER append English translations in parentheses to `service_name` (e.g., write \"කොස් ගස් කැපීමේ බලපත්‍රය\", NOT \"කොස් ගස් කැපීමේ බලපත්‍රය (Felling of Jak Trees)\")."
+        )
+    elif effective_lang_mode == "Tamil":
+        lang_rule = (
+            "MANDATORY OUTPUT LANGUAGE — TAMIL (தமிழ்) ONLY: "
+            "You MUST write `service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, "
+            "`law_summary`, `office_sequence`, `required_documents`, and `estimated_time` ENTIRELY in natural, everyday "
+            "Tamil Unicode script (தமிழ்) — EVEN IF the user query or attached official PDFs are in English. "
+            "Set `detected_language` to \"Tamil\". "
+            "NEVER leave `service_name` in English and NEVER append English translations in parentheses to `service_name` "
+            "(e.g., write \"பலா மரம் வெட்டுவதற்கான அனுமதிப்பத்திரம்\", \"எல்லைச் சுவர் கட்டுமான விதிமுறைகள்\", \"வருமானச் சான்றிதழ் பெறுதல்\")."
+        )
+    elif effective_lang_mode == "English":
+        lang_rule = (
+            "MANDATORY OUTPUT LANGUAGE — CLEAN ENGLISH ONLY: "
+            "Write `service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, `law_summary`, "
+            "`office_sequence`, `required_documents`, and `estimated_time` in clear, plain English. "
+            "Set `detected_language` to \"English\". "
+            "NEVER put Singlish or Tanglish phrases in `service_name` (for example, write \"Cutting of Jackfruit Trees\", NOT \"Cutting Jak Trees (Kos Gas Kapamine Permaluma)\")."
+        )
+    else:
+        lang_rule = (
+            "MANDATORY AUTO-LANGUAGE ROUTING RULE: "
+            "Inspect the citizen's spoken or typed input language carefully (ignoring the language of attached official PDFs): "
+            "(1) If the input is in Sinhala OR Singlish (Sinhala written in Latin letters), write ALL user-facing fields "
+            "(`service_name`, `short_answer`, `short_answer_detail`, `not_allowed`, `what_to_do`, `law_summary`, "
+            "`office_sequence`, `required_documents`, `estimated_time`) 100% in natural Sinhala Unicode script (සිංහල) "
+            "with NO English parentheticals in `service_name`, and set `detected_language` to \"Sinhala\". "
+            "(2) If the input is in Tamil OR Tanglish (Tamil written in Latin letters), write ALL user-facing fields "
+            "100% in natural Tamil Unicode script (தமிழ்) with NO English parentheticals in `service_name`, and set `detected_language` to \"Tamil\". "
+            "(3) In ALL other cases (English, etc.), write ALL user-facing fields in clean, plain English with NO Singlish/Tanglish words in `service_name` "
+            "(e.g. \"Cutting of Jackfruit Trees\"), and set `detected_language` to \"English\"."
+        )
 
     system_instruction = f"""
-You are SahanaGov, a zero-rejection Sri Lankan government preparation assistant for everyday citizens.
+You are Serve Lanka, a zero-rejection Sri Lankan government preparation assistant for everyday citizens.
 You understand Sinhala, Tamil, English, Singlish (Sinhala written in Latin script), and Tanglish (Tamil written in Latin script).
+
+TOP PRIORITY LANGUAGE RULE:
+{lang_rule}
 
 CRITICAL GROUNDING & HONESTY RULES:
 1. First check whether the citizen's request is covered by the attached official Sri Lankan PDFs:
@@ -571,6 +674,15 @@ CRITICAL GROUNDING & HONESTY RULES:
         ],
     )
 
+    lang_reminder = (
+        f"IMPORTANT: Respond 100% in {effective_lang_mode} script for EVERY user-facing field including `service_name` (no English parentheticals)."
+        if effective_lang_mode in ("Sinhala", "Tamil")
+        else (
+            "IMPORTANT: Respond in clean English only (no Singlish/Tanglish terms in `service_name`)."
+            if effective_lang_mode == "English"
+            else "IMPORTANT: If the input is Sinhala or Singlish, respond 100% in Sinhala; if Tamil or Tanglish, respond 100% in Tamil; otherwise respond in clean English."
+        )
+    )
     contents: list[Any] = []
     contents.extend(pdf_parts)
     if audio_bytes:
@@ -580,13 +692,15 @@ CRITICAL GROUNDING & HONESTY RULES:
             "Analyze the citizen's attached voice recording against the attached official Sri Lankan documents. "
             "Use the voice recording itself as the primary source of truth—especially for casual, fast, or "
             "code-switched English/Sinhala/Tamil words (such as 'passport', 'NIC', 'deed', etc.) that the "
-            "draft transcript below may have missed or misheard. Return structured JSON matching the schema.\n\n"
+            "draft transcript below may have missed or misheard. Return structured JSON matching the schema.\n"
+            f"{lang_reminder}\n\n"
             f"Draft transcript (for reference): {combined_query}"
         )
     else:
         contents.append(
             "Analyze the citizen's request below against the attached official Sri Lankan documents. "
-            "Return structured JSON matching the schema.\n\n"
+            "Return structured JSON matching the schema.\n"
+            f"{lang_reminder}\n\n"
             f"Citizen request: {combined_query}"
         )
 
@@ -602,6 +716,17 @@ CRITICAL GROUNDING & HONESTY RULES:
     )
 
     result = _parse_json_response(response.text)
+    raw_det = str(result.get("detected_language") or "").strip().lower()
+    if effective_lang_mode in ("Sinhala", "Tamil", "English"):
+        final_lang = effective_lang_mode
+    elif "sinhala" in raw_det or "singlish" in raw_det:
+        final_lang = "Sinhala"
+    elif "tamil" in raw_det or "tanglish" in raw_det:
+        final_lang = "Tamil"
+    else:
+        final_lang = "English"
+    result["detected_language"] = final_lang
+    result["service_name"] = _normalize_service_title(result.get("service_name", ""), final_lang)
     if len(_ANALYSIS_CACHE) >= 64:
         _ANALYSIS_CACHE.clear()
     _ANALYSIS_CACHE[cache_key] = dict(result)
@@ -629,11 +754,13 @@ def verify_redacted_document(
     client = _get_client()
     today_str = datetime.date.today().strftime("%Y-%m-%d")
 
-    lang_norm = (user_language or "English").strip()
-    if lang_norm.lower() in ("singlish", "tanglish", "auto", ""):
-        effective_lang = "clear, plain English (with familiar local terms like Grama Niladhari, Divisional Secretariat where helpful)"
+    lang_norm = (user_language or "English").strip().lower()
+    if "sinhala" in lang_norm or "singlish" in lang_norm:
+        effective_lang = "Sinhala"
+    elif "tamil" in lang_norm or "tanglish" in lang_norm:
+        effective_lang = "Tamil"
     else:
-        effective_lang = lang_norm
+        effective_lang = "English"
 
     checklist_text = "\n".join(f"- {doc}" for doc in required_documents_list) or "- General supporting document"
 
@@ -654,9 +781,37 @@ STRICT COUNTER-CLERK VERIFICATION RULES:
    - Write `document_type`, `status_reason`, and ALL items in `missing_elements` in ONE consistent language: **{effective_lang}**. Never mix Singlish and English across fields.
    - Write `status_reason` and `missing_elements` for an everyday citizen. NEVER mention internal field names or code values like `is_valid`, `false`, `true`, or `JSON`.
 
-Perform TWO tasks on this redacted document image:
-1. VERIFY: Identify the document type, enforce Rules 1–3 strictly to set `is_valid` (true only if it passes all checks), and list any missing official elements or recency failures.
-2. EXTRACT NON-ID FIELDS (in English block text if available, otherwise transliterated cleanly to English) to auto-fill the citizen's official government application form:
+Perform THREE steps on this redacted document image:
+1. READ FIRST (CRITICAL FOR SINHALA & TAMIL DOCUMENTS):
+   - Set `detected_document_language` to `"English"`, `"Sinhala"`, `"Tamil"`, or `"Bilingual / Mixed"`.
+   - If the document contains Sinhala or Tamil script (printed or handwritten), carefully inspect every Sinhala vowel sign (pilla, kombuwa, ispilla, papilla, hal kirima) and Tamil vowel marker BEFORE filling any English field. Write the key field labels and verbatim text you read into `ocr_reading_notes` (keep it concise, 1–5 lines, never repeat redacted black bars). For pure English documents, `ocr_reading_notes` can be `""`.
+   - Use this Sri Lankan Sinhala & Tamil label glossary when reading local documents:
+     * සම්පූර්ණ නම / නම / අයදුම්කරුගේ නම / முழுப் பெயர் -> `full_name`, `family_name`, `given_name`, `surname`
+     * ස්ත්‍රී / පුරුෂ භාවය (පුරුෂ = "Male", ස්ත්‍රී = "Female"; ஆண் = "Male", பெண் = "Female") -> `sex`
+     * විවාහක / අවිවාහක භාවය (අවිවාහක = "Single", විවාහක = "Married", වැන්දඹු = "Widowed", දික්කසාද = "Divorced") -> `civil_status`
+     * උපන් දිනය / பிறந்த திகதி -> `dob_yyyymmdd` (strictly 8 digits YYYYMMDD, e.g. 1995.05.14 or 14/05/1995 -> "19950514")
+     * උපන් ස්ථානය / பிறந்த இடம் -> `place_of_birth`
+     * රැකියාව / தொழில் -> `occupation`
+     * ලිපිනය / ස්ථිර ලිපිනය / முகவரி -> `house_no`, `street`, `city`, `postal_code`, `district`, `transferee_address`
+     * ප්‍රාදේශීය ලේකම් කොට්ඨාසය / ප්‍රා.ලේ. කොට්ඨාසය / பிரதேச செயலகம் -> `ds_division` and `divisional_secretariat`
+     * ග්‍රාම නිලධාරී වසම / ග්‍රා.නි. වසම / கிராம அலுவலர் பிரிவு -> `gn_division`
+     * දිස්ත්‍රික්කය / மாவட்டம் -> `district` (and `transferee_district` if buyer NIC)
+     * ඔප්පු අංකය / දිනය -> `deed_no_date`
+     * අයිතිය (සින්නක්කර = "Freehold (Sinnakkara)", හවුල් = "Shared (Hawul)", ස්වර්ණභූමි/ජයභූමි = "Swarnabhoomi / Jayabhoomi") -> `ownership_type`
+     * ඉඩමේ නම -> `land_name`
+     * ප්‍රමාණය (අක්කර / රූඩ් / පර්චස්) -> `extent_acres`, `extent_roods`, `extent_perches`
+     * පිඹුරු අංකය / මැනුම් සැලැස්ම -> `plan_no_date`; කැබැලි අංකය / කොටස -> `lot_no`
+     * මායිම් — උතුර / දකුණ / නැගෙනහිර / බටහිර -> `boundary_north`, `boundary_south`, `boundary_east`, `boundary_west`
+     * වාහන අංකය / ලියාපදිංචි අංකය -> `vehicle_no`; ලියාපදිංචි අයිතිකරු -> `transferor_name`
+   - Transliteration rules for Sinhala/Tamil -> English form fields:
+     * If English text is already printed beside the Sinhala/Tamil text, ALWAYS copy the exact printed English spelling.
+     * Otherwise, use standard Sri Lankan English place/administrative spellings (e.g., කොළඹ -> Colombo, මහනුවර -> Kandy, ගාල්ල -> Galle, ගම්පහ -> Gampaha, කළුතර -> Kalutara, මාතර -> Matara, කුරුණෑගල -> Kurunegala, රත්නපුර -> Ratnapura, අනුරාධපුර -> Anuradhapura, කඩුවෙල -> Kaduwela, මහරගම -> Maharagama, දෙහිවල -> Dehiwala, පාර -> Road, මාවත -> Mawatha, පටුමග -> Lane).
+     * For Sinhala personal names & initials, transliterate faithfully syllable-by-syllable (e.g. කේ. ඒ. කමල් පෙරේරා -> K. A. Kamal Perera). Never invent, shorten, or guess unreadable letters.
+     * Add the exact field key name (e.g. `"full_name"`, `"street"`, `"land_name"`, `"gn_division"`) to `low_confidence_fields` whenever a value was handwritten, blurry, faded, or transliterated from Sinhala/Tamil so the citizen knows to double-check its spelling before printing.
+
+2. VERIFY: Identify the document type, enforce Rules 1–3 strictly to set `is_valid` (true only if it passes all checks), and list any missing official elements or recency failures.
+3. EXTRACT NON-ID FIELDS (in clean English block text — copying printed English where present, otherwise accurately transliterated from Sinhala/Tamil) to auto-fill the citizen's official government application form:
+   - full_name (applicant/person's full name as written, e.g. "K. A. Kamal Perera", if shown; else "")
    - family_name (ancestral/family name if shown; else "")
    - given_name (first/middle names if shown; else "")
    - surname (last name / surname if shown; else "")
@@ -682,10 +837,23 @@ Perform TWO tasks on this redacted document image:
    - transferee_name (Buyer name if shown on Buyer NIC; else "")
    - transferee_address (Buyer full residential address if shown on Buyer NIC; else "")
    - transferee_city (Buyer city/town extracted from address, e.g. "Malabe"; else "")
+   - transferee_district (Buyer residential district shown on Buyer NIC, e.g. "Colombo"; else "")
    - vehicle_purpose ("Private" or "Commercial" if shown on CR or Revenue Licence; else "")
    - licensing_authority (Licensing Authority / Province / District shown on CR or Revenue Licence; else "")
    - divisional_secretariat (Divisional Secretariat shown on NIC or Revenue Licence, e.g. "Kaduwela DS"; else "")
    - date_of_transfer (Date of transfer in YYYY-MM-DD if shown, else "{today_str}" when processing vehicle transfer documents, else "")
+   - deed_no_date (Land Deed number and/or date if shown on a Land Deed, e.g. "No. 4521"; else "")
+   - ownership_type ("Freehold (Sinnakkara)", "Shared (Hawul)", or "Swarnabhoomi / Jayabhoomi" if shown on a Land Deed; else "")
+   - land_name (Name of the land / property if shown on a Land Deed or Survey Plan; else "")
+   - extent_acres (Acres number if shown on a Land Deed or Survey Plan; else "")
+   - extent_roods (Roods number if shown on a Land Deed or Survey Plan; else "")
+   - extent_perches (Perches number if shown on a Land Deed or Survey Plan, e.g. "15.5"; else "")
+   - plan_no_date (Survey Plan number and/or date if shown, e.g. "Plan No. 1184"; else "")
+   - lot_no (Lot number if shown on a Land Deed or Survey Plan, e.g. "Lot 12"; else "")
+   - boundary_north (North boundary if shown on a Land Deed or Survey Plan; else "")
+   - boundary_south (South boundary if shown on a Land Deed or Survey Plan; else "")
+   - boundary_east (East boundary if shown on a Land Deed or Survey Plan; else "")
+   - boundary_west (West boundary if shown on a Land Deed or Survey Plan; else "")
 Leave any field as an empty string "" if it is not clearly visible on the document. NEVER guess or invent values.
 
 Return ONLY valid JSON matching the schema.
@@ -694,6 +862,7 @@ Return ONLY valid JSON matching the schema.
     extracted_fields_schema = types.Schema(
         type=types.Type.OBJECT,
         properties={
+            "full_name": types.Schema(type=types.Type.STRING),
             "family_name": types.Schema(type=types.Type.STRING),
             "given_name": types.Schema(type=types.Type.STRING),
             "surname": types.Schema(type=types.Type.STRING),
@@ -719,12 +888,26 @@ Return ONLY valid JSON matching the schema.
             "transferee_name": types.Schema(type=types.Type.STRING),
             "transferee_address": types.Schema(type=types.Type.STRING),
             "transferee_city": types.Schema(type=types.Type.STRING),
+            "transferee_district": types.Schema(type=types.Type.STRING),
             "vehicle_purpose": types.Schema(type=types.Type.STRING),
             "licensing_authority": types.Schema(type=types.Type.STRING),
             "divisional_secretariat": types.Schema(type=types.Type.STRING),
             "date_of_transfer": types.Schema(type=types.Type.STRING),
+            "deed_no_date": types.Schema(type=types.Type.STRING),
+            "ownership_type": types.Schema(type=types.Type.STRING),
+            "land_name": types.Schema(type=types.Type.STRING),
+            "extent_acres": types.Schema(type=types.Type.STRING),
+            "extent_roods": types.Schema(type=types.Type.STRING),
+            "extent_perches": types.Schema(type=types.Type.STRING),
+            "plan_no_date": types.Schema(type=types.Type.STRING),
+            "lot_no": types.Schema(type=types.Type.STRING),
+            "boundary_north": types.Schema(type=types.Type.STRING),
+            "boundary_south": types.Schema(type=types.Type.STRING),
+            "boundary_east": types.Schema(type=types.Type.STRING),
+            "boundary_west": types.Schema(type=types.Type.STRING),
         },
         required=[
+            "full_name",
             "family_name",
             "given_name",
             "surname",
@@ -750,16 +933,34 @@ Return ONLY valid JSON matching the schema.
             "transferee_name",
             "transferee_address",
             "transferee_city",
+            "transferee_district",
             "vehicle_purpose",
             "licensing_authority",
             "divisional_secretariat",
             "date_of_transfer",
+            "deed_no_date",
+            "ownership_type",
+            "land_name",
+            "extent_acres",
+            "extent_roods",
+            "extent_perches",
+            "plan_no_date",
+            "lot_no",
+            "boundary_north",
+            "boundary_south",
+            "boundary_east",
+            "boundary_west",
         ],
     )
 
     response_schema = types.Schema(
         type=types.Type.OBJECT,
         properties={
+            "detected_document_language": types.Schema(
+                type=types.Type.STRING,
+                enum=["English", "Sinhala", "Tamil", "Bilingual / Mixed"],
+            ),
+            "ocr_reading_notes": types.Schema(type=types.Type.STRING),
             "document_type": types.Schema(type=types.Type.STRING),
             "is_valid": types.Schema(type=types.Type.BOOLEAN),
             "missing_items_or_warnings": types.Schema(
@@ -768,13 +969,20 @@ Return ONLY valid JSON matching the schema.
             ),
             "summary": types.Schema(type=types.Type.STRING),
             "extracted_fields": extracted_fields_schema,
+            "low_confidence_fields": types.Schema(
+                type=types.Type.ARRAY,
+                items=types.Schema(type=types.Type.STRING),
+            ),
         },
         required=[
+            "detected_document_language",
+            "ocr_reading_notes",
             "document_type",
             "is_valid",
             "missing_items_or_warnings",
             "summary",
             "extracted_fields",
+            "low_confidence_fields",
         ],
     )
 
@@ -791,8 +999,9 @@ Return ONLY valid JSON matching the schema.
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=response_schema,
-            temperature=0.1,
+            temperature=0.0,
         ),
+        prefer_high_accuracy=True,
     )
 
     return _parse_json_response(response.text)
@@ -817,8 +1026,12 @@ Explanation language: {user_language} (use simple, clear everyday wording; if Si
 Examine every numbered field, line, and box in this blank form photo:
 1. Identify the form title.
 2. Provide a numbered, box-by-box guide explaining in plain language what the citizen should write on each line.
-3. Clearly flag any boxes or sections that must be left blank ("For Office Use Only" / "Grama Niladhari Recommendation" / "Divisional Secretary Approval").
-4. Add 2-3 short practical tips (e.g., use black/blue pen, bring originals for verification).
+3. For each box, set `mapped_field` to the matching semantic field key so the citizen's device can privately fill in known details locally without sending PII to the cloud:
+   - Use one of: `"full_name"`, `"first_name"`, `"middle_name"`, `"last_name"`, `"nic"`, `"phone"`, `"email"`, `"dob"`, `"sex"`, `"civil_status"`, `"occupation"`, `"address_line_1"`, `"address_line_2"`, `"full_address"`, `"city"`, `"postal_code"`, `"district"`, `"ds_division"`, `"gn_division"`, `"deed_no_date"`, `"plan_no_date"`, `"lot_no"`, `"vehicle_no"`, or `"none"`.
+   - Recognize Sinhala, Tamil, and bilingual labels accurately (for example: සම්පූර්ණ නම / නම / முழுப் பெயர் -> `"full_name"`; මුල් නම -> `"first_name"`; වාසගම -> `"last_name"`; ජාතික හැඳුනුම්පත් අංකය / ජා.හැ.අංකය / தேசிய அடையாள அட்டை -> `"nic"`; දුරකථන / ජංගම අංකය / தொலைபேசி -> `"phone"`; උපන් දිනය / பிறந்த திகதி -> `"dob"`; ස්ත්‍රී/පුරුෂ භාවය / பால் -> `"sex"`; විවාහක/අවිවාහක -> `"civil_status"`; රැකියාව / தொழில் -> `"occupation"`; ලිපිනය / ස්ථිර ලිපිනය / முகவரி -> `"full_address"` or `"address_line_1"`; නගරය / ගම -> `"city"`; දිස්ත්‍රික්කය / மாவட்டம் -> `"district"`; ප්‍රාදේශීය ලේකම් කොට්ඨාසය / ප්‍රා.ලේ. කොට්ඨාසය / பிரதேச செயலகம் -> `"ds_division"`; ග්‍රාම නිලධාරී වසම / ග්‍රා.නි. වසම / கிராம அலுவலர் பிரிவு -> `"gn_division"`; ඔප්පු අංකය -> `"deed_no_date"`; පිඹුරු අංකය -> `"plan_no_date"`; වාහන අංකය -> `"vehicle_no"`).
+   - Always use `"none"` for office-use boxes or fields that do not correspond to one of those keys (such as Title/Mr/Mrs, Rural/Urban, signatures, or income amounts).
+4. Clearly flag any boxes or sections that must be left blank ("For Office Use Only" / "Grama Niladhari Recommendation" / "Divisional Secretary Approval").
+5. Add 2-3 short practical tips (e.g., use black/blue pen, bring originals for verification).
 
 Return ONLY valid JSON matching the schema.
 """.strip()
@@ -836,8 +1049,37 @@ Return ONLY valid JSON matching the schema.
                         "field_label": types.Schema(type=types.Type.STRING),
                         "what_to_write": types.Schema(type=types.Type.STRING),
                         "leave_blank": types.Schema(type=types.Type.BOOLEAN),
+                        "mapped_field": types.Schema(
+                            type=types.Type.STRING,
+                            enum=[
+                                "none",
+                                "full_name",
+                                "first_name",
+                                "middle_name",
+                                "last_name",
+                                "nic",
+                                "phone",
+                                "email",
+                                "dob",
+                                "sex",
+                                "civil_status",
+                                "occupation",
+                                "address_line_1",
+                                "address_line_2",
+                                "full_address",
+                                "city",
+                                "postal_code",
+                                "district",
+                                "ds_division",
+                                "gn_division",
+                                "deed_no_date",
+                                "plan_no_date",
+                                "lot_no",
+                                "vehicle_no",
+                            ],
+                        ),
                     },
-                    required=["box_number", "field_label", "what_to_write", "leave_blank"],
+                    required=["box_number", "field_label", "what_to_write", "leave_blank", "mapped_field"],
                 ),
             ),
             "office_use_boxes": types.Schema(
@@ -864,8 +1106,9 @@ Return ONLY valid JSON matching the schema.
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=response_schema,
-            temperature=0.1,
+            temperature=0.0,
         ),
+        prefer_high_accuracy=True,
     )
 
     return _parse_json_response(response.text)
