@@ -7,11 +7,13 @@ DevFest Sri Lanka 2026 (Track 1: Government Digitalisation)
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import html
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,7 @@ from pdf_generator import (
     fill_nic_drp_form_pdf,
     fill_timber_cutting_permit_pdf,
     generate_application_pdf,
+    generate_paper_form_guide_pdf,
     get_official_form_path,
 )
 from pii_scrubber import (
@@ -40,6 +43,8 @@ from pii_scrubber import (
 
 LOCAL_STORAGE_KEY = "sahanagov_saved_case"
 LANGUAGE_OPTIONS = ["Auto", "English", "Sinhala", "Tamil"]
+MAX_UPLOAD_MB = 20
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 _UNIFIED_ASK_HTML = """
 <div class="composer-wrap">
@@ -207,7 +212,7 @@ _UNIFIED_ASK_CSS = """
 
 _UNIFIED_ASK_JS = """
 export default function(component) {
-  const { parentElement, setTriggerValue } = component;
+  const { parentElement, setTriggerValue, data } = component;
   const barEl = parentElement.querySelector('#composer-bar');
   const inputEl = parentElement.querySelector('#ask-input');
   const recIndicator = parentElement.querySelector('#rec-indicator');
@@ -216,6 +221,9 @@ export default function(component) {
   const sendBtn = parentElement.querySelector('#btn-send');
   const cancelBtn = parentElement.querySelector('#btn-cancel');
   const hintEl = parentElement.querySelector('#composer-hint');
+  if (inputEl && data && data.placeholder) {
+    inputEl.placeholder = data.placeholder;
+  }
   if (!barEl || barEl.dataset.bound === '1') return;
   barEl.dataset.bound = '1';
 
@@ -355,7 +363,7 @@ _UNIFIED_ASK_COMPONENT = st.components.v2.component(
 )
 
 st.set_page_config(
-    page_title="SahanaGov — Citizen Preparation Assistant",
+    page_title="Serve Lanka — Citizen Preparation Assistant",
     page_icon=None,
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -408,6 +416,254 @@ st.markdown(
 )
 
 
+def _empty_local_pii_ram() -> dict[str, Any]:
+    return {
+        "nics": [],
+        "phones": [],
+        "names": [],
+        "accounts": [],
+        "transferor_nic": "",
+        "transferee_nic": "",
+        "transferor_name": "",
+        "transferee_name": "",
+    }
+
+
+def _pick_fuller_name(*candidates: Any) -> str:
+    """Return the most complete non-empty name (preferring full local RAM names over redaction-clipped stubs like 'K.')."""
+    cleaned = [c.strip() for c in candidates if isinstance(c, str) and c.strip()]
+    if not cleaned:
+        return ""
+    return max(cleaned, key=len)
+
+
+def _get_best_citizen_name(ext: dict[str, Any], ram: dict[str, Any]) -> str:
+    """Recover the citizen's full name from Vision fields or local PDPA RAM."""
+    parts_name = " ".join(
+        p.strip()
+        for p in [ext.get("family_name", ""), ext.get("given_name", ""), ext.get("surname", "")]
+        if isinstance(p, str) and p.strip()
+    )
+    return _pick_fuller_name(
+        ext.get("full_name", ""),
+        parts_name,
+        ext.get("transferee_name", ""),
+        ram.get("transferee_name", ""),
+        (ram.get("names") or [""])[0],
+        ext.get("transferor_name", ""),
+        ram.get("transferor_name", ""),
+    )
+
+
+def _get_best_citizen_address(ext: dict[str, Any]) -> str:
+    """Recover the citizen's residential address from Vision fields."""
+    joined = ", ".join(
+        p.strip()
+        for p in [ext.get("house_no", ""), ext.get("street", ""), ext.get("city", "")]
+        if isinstance(p, str) and p.strip()
+    )
+    if joined:
+        return joined
+    for cand in (ext.get("transferee_address", ""), ext.get("transferor_address", "")):
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return ""
+
+
+def _split_full_name_for_nic(full_name: str) -> tuple[str, str, str]:
+    """Split a full name into (family_name, given_name, surname) for DRP Form B fallback."""
+    tokens = [t for t in str(full_name or "").strip().split() if t]
+    if not tokens:
+        return ("", "", "")
+    if len(tokens) == 1:
+        return ("", tokens[0], "")
+    if len(tokens) == 2:
+        return ("", tokens[0], tokens[1])
+    return (" ".join(tokens[:-2]), tokens[-2], tokens[-1])
+
+
+def _infer_sex_from_sl_nic(nic: str) -> str:
+    """Infer gender from official Sri Lankan NIC day-of-year digits (DDD > 500 = Female)."""
+    clean = re.sub(r"[^0-9A-Za-z]", "", str(nic or "")).upper()
+    day_digits: int | None = None
+    if len(clean) == 12 and clean.isdigit():
+        day_digits = int(clean[4:7])
+    elif len(clean) == 10 and clean[:9].isdigit() and clean[9] in ("V", "X"):
+        day_digits = int(clean[2:5])
+    if day_digits is None:
+        return ""
+    if 1 <= day_digits <= 366:
+        return "Male"
+    if 501 <= day_digits <= 866:
+        return "Female"
+    return ""
+
+
+def _build_local_citizen_profile(ext: dict[str, Any], ram: dict[str, Any]) -> dict[str, str]:
+    """Build a 100% local citizen profile from extracted Vision fields + local PDPA RAM."""
+    full_name = _get_best_citizen_name(ext, ram)
+    # Split Sri Lankan names cleanly (e.g. "K. L. G. Kamal Perera" -> first="Kamal", middle="K. L. G.", last="Perera")
+    tokens = [t for t in full_name.split() if t]
+    initial_tokens: list[str] = []
+    word_tokens: list[str] = []
+    for tok in tokens:
+        bare = tok.replace(".", "")
+        if len(bare) <= 2 and tok.endswith(".") or (len(bare) == 1 and bare.isalpha()):
+            initial_tokens.append(tok)
+        else:
+            word_tokens.append(tok)
+
+    if word_tokens:
+        first_name = ext.get("given_name") or word_tokens[0]
+        last_name = ext.get("surname") or (word_tokens[-1] if len(word_tokens) >= 2 else "")
+        mid_words = word_tokens[1:-1] if len(word_tokens) > 2 else []
+        middle_name = " ".join([*initial_tokens, *mid_words]).strip()
+    else:
+        _, first_name, last_name = _split_full_name_for_nic(full_name)
+        middle_name = ""
+
+    nic = (ram.get("transferee_nic") or (ram.get("nics") or [""])[0] or "").strip()
+    phone = ((ram.get("phones") or [""])[0] or "").strip()
+
+    dob_raw = "".join(ch for ch in str(ext.get("dob_yyyymmdd") or "") if ch.isdigit())
+    dob_fmt = ""
+    dob_with_age = ""
+    if len(dob_raw) == 8:
+        try:
+            y, m, d = int(dob_raw[:4]), int(dob_raw[4:6]), int(dob_raw[6:8])
+            dob_date = datetime.date(y, m, d)
+            dob_fmt = dob_date.strftime("%d/%m/%Y")
+            today = datetime.date.today()
+            age = today.year - dob_date.year - ((today.month, today.day) < (dob_date.month, dob_date.day))
+            dob_with_age = f"{dob_fmt} (Age {age})" if 0 <= age <= 120 else dob_fmt
+        except ValueError:
+            dob_fmt = dob_raw
+            dob_with_age = dob_raw
+
+    sex = str(ext.get("sex") or "").strip() or _infer_sex_from_sl_nic(nic)
+    house_street = ", ".join(p.strip() for p in [ext.get("house_no", ""), ext.get("street", "")] if isinstance(p, str) and p.strip())
+    city = str(ext.get("city") or ext.get("transferee_city") or "").strip()
+    full_addr = _get_best_citizen_address(ext)
+    if not house_street and full_addr:
+        house_street = full_addr.split(",")[0].strip()
+
+    return {
+        "full_name": full_name,
+        "first_name": str(first_name or "").strip(),
+        "middle_name": str(middle_name or "").strip(),
+        "last_name": str(last_name or "").strip(),
+        "nic": nic,
+        "phone": phone,
+        "email": str(ext.get("email") or "").strip(),
+        "dob": dob_fmt,
+        "dob_with_age": dob_with_age,
+        "sex": sex,
+        "civil_status": str(ext.get("civil_status") or "").strip(),
+        "occupation": str(ext.get("occupation") or "").strip(),
+        "address_line_1": house_street,
+        "address_line_2": city,
+        "full_address": full_addr,
+        "city": city,
+        "postal_code": str(ext.get("postal_code") or "").strip(),
+        "district": str(ext.get("transferee_district") or ext.get("district") or "").strip(),
+        "ds_division": str(ext.get("ds_division") or ext.get("divisional_secretariat") or "").strip(),
+        "gn_division": str(ext.get("gn_division") or "").strip(),
+        "deed_no_date": str(ext.get("deed_no_date") or "").strip(),
+        "plan_no_date": str(ext.get("plan_no_date") or "").strip(),
+        "lot_no": str(ext.get("lot_no") or "").strip(),
+        "vehicle_no": str(ext.get("vehicle_no") or "").strip(),
+    }
+
+
+def _resolve_paper_box_value(step: dict[str, Any], profile: dict[str, str]) -> str:
+    """Resolve a known local citizen value for a blank paper form box without sending PII to cloud."""
+    if step.get("leave_blank"):
+        return ""
+    lbl = str(step.get("field_label") or "").lower()
+    desc = str(step.get("what_to_write") or "").lower()
+    mapped = str(step.get("mapped_field") or "none").strip().lower()
+
+    # Check explicit semantic tag from Vision first
+    if mapped and mapped != "none":
+        if mapped == "dob" and ("age" in lbl or "age" in desc):
+            return profile.get("dob_with_age") or profile.get("dob", "")
+        val = profile.get(mapped, "")
+        if val:
+            return val
+
+    # Deterministic fallback matcher on box label (English, Sinhala & Tamil)
+    if any(
+        k in lbl
+        for k in (
+            "father",
+            "mother",
+            "spouse",
+            "witness",
+            "employer",
+            "guarantor",
+            "business name",
+            "company",
+            "land name",
+            "පියා",
+            "මව",
+            "සාක්ෂි",
+            "ඉඩමේ නම",
+            "ව්‍යාපාරයේ නම",
+        )
+    ):
+        return ""
+    if any(k in lbl for k in ("first name", "given name", "මුල් නම")):
+        return profile.get("first_name", "")
+    if any(k in lbl for k in ("middle name", "initials", "මුලකුරු")):
+        return profile.get("middle_name", "")
+    if any(k in lbl for k in ("last name", "surname", "family name", "වාසගම", "පෙළපත් නම")):
+        return profile.get("last_name", "")
+    if (
+        "full name" in lbl
+        or ("applicant" in lbl and "name" in lbl)
+        or lbl.strip().rstrip("*:") in ("name", "නම", "සම්පූර්ණ නම")
+        or any(k in lbl for k in ("සම්පූර්ණ නම", "අයදුම්කරුගේ නම", "முழுப் பெயர்"))
+    ):
+        return profile.get("full_name", "")
+    if any(k in lbl for k in ("mobile", "phone", "telephone", "contact no", "tel", "දුරකථන", "ජංගම", "தொலைபேசி")):
+        return profile.get("phone", "")
+    if any(k in lbl for k in ("email", "e-mail", "විද්‍යුත් තැපැල්", "மின்னஞ்சல்")):
+        return profile.get("email", "")
+    if any(k in lbl for k in ("date of birth", "dob", "birth date", "උපන් දිනය", "பிறந்த திகதி")):
+        return (profile.get("dob_with_age") if ("age" in lbl or "age" in desc or "වයස" in lbl) else profile.get("dob")) or ""
+    if any(k in lbl for k in ("gender", "sex", "ස්ත්‍රී", "පුරුෂ", "பால்")):
+        return profile.get("sex", "")
+    if any(k in lbl for k in ("nic", "identity card", "national id", "ජාතික හැඳුනුම්පත්", "ජා.හැ.අ", "හැඳුනුම්පත් අංකය", "தேசிய அடையாள")):
+        return profile.get("nic", "")
+    if any(k in lbl for k in ("address line 1", "street", "house no", "නිවසේ අංකය", "වීදිය", "පාර")):
+        return profile.get("address_line_1", "")
+    if any(k in lbl for k in ("address line 2", "village", "town", "city", "ගම", "නගරය")):
+        return profile.get("address_line_2") or profile.get("city", "")
+    if any(k in lbl for k in ("address", "ලිපිනය", "முகவரி")):
+        return profile.get("full_address", "")
+    if any(k in lbl for k in ("postal", "zip", "තැපැල් කේතය")):
+        return profile.get("postal_code", "")
+    if any(k in lbl for k in ("divisional secretariat", "d.s", "ds division", "ප්‍රාදේශීය ලේකම්", "ප්‍රා.ලේ", "பிரதேச செயலகம்")):
+        return profile.get("ds_division", "")
+    if any(k in lbl for k in ("grama niladhari", "g.n", "gn division", "ග්‍රාම නිලධාරී", "ග්‍රා.නි", "கிராம அலுவலர்")):
+        return profile.get("gn_division", "")
+    if any(k in lbl for k in ("district", "දිස්ත්‍රික්කය", "மாவட்டம்")):
+        return profile.get("district", "")
+    if any(k in lbl for k in ("civil status", "marital", "විවාහක", "අවිවාහක")):
+        return profile.get("civil_status", "")
+    if any(k in lbl for k in ("occupation", "profession", "රැකියාව", "தொழில்")):
+        return profile.get("occupation", "")
+    if any(k in lbl for k in ("deed", "ඔප්පු")):
+        return profile.get("deed_no_date", "")
+    if any(k in lbl for k in ("survey plan", "plan no", "පිඹුරු", "මැනුම් සැලැස්ම")):
+        return profile.get("plan_no_date", "")
+    if any(k in lbl for k in ("lot no", "කැබැලි අංකය")):
+        return profile.get("lot_no", "")
+    if ("vehicle" in lbl and ("no" in lbl or "number" in lbl or "reg" in lbl)) or "වාහන අංකය" in lbl:
+        return profile.get("vehicle_no", "")
+    return ""
+
+
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
         "case_data": None,
@@ -418,20 +674,21 @@ def _init_session_state() -> None:
         "checked_docs": {},
         "ai_verified_doc_indices": [],
         "verified_docs": [],
-        "local_pii_ram": {
-            "nics": [],
-            "phones": [],
-            "names": [],
-            "accounts": [],
-            "transferor_nic": "",
-            "transferee_nic": "",
-            "transferor_name": "",
-            "transferee_name": "",
-        },
+        "local_pii_ram": _empty_local_pii_ram(),
         "extracted_fields": {},
+        "doc_low_confidence_fields": [],
+        "doc_detected_languages": [],
+        "prefill_version": 0,
+        "paper_guide_version": 0,
+        "paper_guide_pdf_bytes": None,
         "pending_redacted_docs": [],
         "paper_form_guide": None,
+        "show_paper_form_helper": False,
+        "selected_district": "",
+        "selected_division": "",
         "generated_pdf_bytes": None,
+        "generated_pdf_name": "",
+        "pdf_preview_payload": None,
         "session_cleared_msg": False,
         "active_step": 1,
     }
@@ -459,11 +716,527 @@ def _return_to_services() -> None:
         if k.startswith("chk_doc_"):
             del st.session_state[k]
     st.session_state["verified_docs"] = []
+    st.session_state["local_pii_ram"] = _empty_local_pii_ram()
     st.session_state["extracted_fields"] = {}
+    st.session_state["doc_low_confidence_fields"] = []
+    st.session_state["doc_detected_languages"] = []
+    st.session_state["prefill_version"] = int(st.session_state.get("prefill_version", 0)) + 1
     st.session_state["pending_redacted_docs"] = []
     st.session_state["paper_form_guide"] = None
+    st.session_state["paper_guide_pdf_bytes"] = None
+    st.session_state["show_paper_form_helper"] = False
     st.session_state["generated_pdf_bytes"] = None
+    st.session_state["generated_pdf_name"] = ""
+    st.session_state["pdf_preview_payload"] = None
     st.session_state["active_step"] = 1
+
+
+class _FrostedLoader:
+    """Centered frosted popup overlay with civic ring animation and real progressive bar."""
+
+    _ICONS: dict[str, str] = {
+        "service": '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v6c0 5 3.8 9.2 9 10 5.2-.8 9-5 9-10V7l-9-5z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>',
+        "verify": '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><polyline points="9 15 11 17 15 13"></polyline></svg>',
+        "pdf": '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>',
+    }
+
+    def __init__(
+        self,
+        title: str,
+        step_text: str,
+        icon: str = "service",
+        footnote: str = "Usually takes a few seconds",
+        progress: int = 12,
+        stage: str = "Progress",
+    ) -> None:
+        self._slot = st.empty()
+        self._title = title
+        self._step = step_text
+        self._icon = icon
+        self._footnote = footnote
+        self._progress = max(0, min(100, int(progress)))
+        self._stage = stage
+
+    def _render(self) -> None:
+        svg = self._ICONS.get(self._icon, self._ICONS["service"])
+        pct = self._progress
+        self._slot.markdown(
+            '<div class="sg-loader-backdrop">'
+            '<div class="sg-loader-card">'
+            '<div class="sg-loader-ring-wrap">'
+            '<div class="sg-loader-ring-outer"></div>'
+            '<div class="sg-loader-ring-inner"></div>'
+            f'<div class="sg-loader-core">{svg}</div>'
+            '</div>'
+            f'<div class="sg-loader-title">{html.escape(self._title)}</div>'
+            f'<div class="sg-loader-step">{html.escape(self._step)}</div>'
+            '<div class="sg-loader-prog-head">'
+            f'<span>{html.escape(self._stage)}</span>'
+            f'<span class="sg-loader-prog-pct">{pct}%</span>'
+            '</div>'
+            f'<div class="sg-loader-bar-track"><div class="sg-loader-bar-fill" style="width:{pct}%;"></div></div>'
+            f'<div class="sg-loader-foot">{html.escape(self._footnote)}</div>'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    def update(
+        self,
+        step_text: str,
+        title: str | None = None,
+        progress: int | None = None,
+        stage: str | None = None,
+    ) -> None:
+        if title is not None:
+            self._title = title
+        if progress is not None:
+            self._progress = max(0, min(100, int(progress)))
+        if stage is not None:
+            self._stage = stage
+        self._step = step_text
+        self._render()
+
+    def close(self) -> None:
+        self._slot.empty()
+
+    def __enter__(self) -> "_FrostedLoader":
+        self._render()
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> bool:
+        self.close()
+        return False
+
+
+def _render_pdf_pages_for_preview(
+    pdf_bytes: bytes,
+    page_labels: dict[int, str] | None = None,
+    loader: _FrostedLoader | None = None,
+) -> list[tuple[str, bytes]]:
+    """Render every page of a generated PDF to crisp JPEG bytes with per-page progress."""
+    total_pages = get_upload_page_count(pdf_bytes, filename="print_ready.pdf")
+    labels = page_labels or {}
+    rendered: list[tuple[str, bytes]] = []
+    for p_idx in range(total_pages):
+        if loader is not None:
+            pct = 35 + int(round(((p_idx + 1) / max(1, total_pages)) * 60))
+            loader.update(
+                f"Rendering preview page {p_idx + 1} of {total_pages}...",
+                progress=pct,
+                stage=f"Page {p_idx + 1} of {total_pages}",
+            )
+        img_bytes = render_upload_to_jpeg_bytes(pdf_bytes, filename="print_ready.pdf", page_index=p_idx)
+        cap = labels.get(p_idx) or f"Page {p_idx + 1} of {total_pages}"
+        rendered.append((cap, img_bytes))
+    return rendered
+
+
+@st.dialog("Print-Ready PDF", width="large")
+def _show_pdf_preview_dialog() -> None:
+    """Instant modal preview showing all filled PDF pages scrollable + single clean bottom action bar."""
+    payload = st.session_state.get("pdf_preview_payload")
+    if not isinstance(payload, dict) or not payload.get("pdf_bytes"):
+        st.info("No PDF has been generated yet.")
+        return
+
+    title = str(payload.get("title") or "Official Form — Print-Ready PDF")
+    subtitle = str(payload.get("subtitle") or "Review all filled pages below, then download and print at 100% scale (A4).")
+    file_name = str(payload.get("file_name") or "servelanka_filled_form.pdf")
+    pdf_bytes: bytes = payload["pdf_bytes"]
+    page_images: list[tuple[str, bytes]] = payload.get("page_images") or []
+    total_pages = len(page_images)
+
+    st.markdown(
+        '<div class="sg-pdf-meta-bar">'
+        '<div>'
+        f'<div class="sg-pdf-meta-title">{html.escape(title)}</div>'
+        f'<div class="sg-pdf-meta-sub">{html.escape(subtitle)}</div>'
+        '</div>'
+        f'<span class="ws-badge-blue">{total_pages} page{"s" if total_pages != 1 else ""}</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.container(height=430, border=True):
+        for p_idx, (cap, img_b) in enumerate(page_images):
+            st.markdown(f'<div class="sg-pdf-page-tag">{html.escape(cap)}</div>', unsafe_allow_html=True)
+            st.image(img_b, use_container_width=True)
+            if p_idx < total_pages - 1:
+                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="sg-pdf-actions-gap"></div>', unsafe_allow_html=True)
+    d_c1, d_c2 = st.columns([2, 1], gap="small")
+    with d_c1:
+        st.download_button(
+            label="Download Print-Ready PDF",
+            data=pdf_bytes,
+            file_name=file_name,
+            mime="application/pdf",
+            type="primary",
+            use_container_width=True,
+            key=f"dlg_dl_bottom_{file_name}",
+        )
+    with d_c2:
+        if st.button("Close & edit form", type="secondary", use_container_width=True, key="dlg_close_pdf_btn"):
+            st.rerun()
+
+
+def _open_pdf_preview_with_loader(
+    pdf_bytes: bytes,
+    file_name: str,
+    title: str,
+    subtitle: str,
+    page_labels: dict[int, str] | None = None,
+    loader: _FrostedLoader | None = None,
+) -> None:
+    """Render all PDF pages (with live per-page progress), store payload, and pop open the preview modal."""
+    existing = st.session_state.get("pdf_preview_payload")
+    if (
+        isinstance(existing, dict)
+        and existing.get("pdf_bytes") == pdf_bytes
+        and existing.get("page_images")
+    ):
+        page_images = existing["page_images"]
+    else:
+        page_images = _render_pdf_pages_for_preview(pdf_bytes, page_labels=page_labels, loader=loader)
+    st.session_state["pdf_preview_payload"] = {
+        "title": title,
+        "subtitle": subtitle,
+        "file_name": file_name,
+        "pdf_bytes": pdf_bytes,
+        "page_images": page_images,
+    }
+    if loader is not None:
+        loader.update("Print-ready PDF ready!", progress=100, stage="Complete")
+        loader.close()
+    _show_pdf_preview_dialog()
+
+
+def _normalize_ui_lang(lang: str | None) -> str:
+    """Normalize any language label into 'English', 'Sinhala', or 'Tamil'."""
+    low = str(lang or "").strip().lower()
+    if "sinhala" in low or "singlish" in low:
+        return "Sinhala"
+    if "tamil" in low or "tanglish" in low:
+        return "Tamil"
+    return "English"
+
+
+_UI_STRINGS: dict[str, dict[str, str]] = {
+    "English": {
+        "hero_tagline": "Prepare your government visit without rejections",
+        "ask_or_speak": "Ask a Question or Speak",
+        "reply_language": "Reply Language",
+        "ask_placeholder": "Ask a question or tap the mic to speak...",
+        "popular_services": "Popular Citizen Services",
+        "svc_boundary_title": "Boundary Wall Rule",
+        "svc_boundary_btn": "Check Boundary Wall Rule →",
+        "svc_income_title": "Income Certificate",
+        "svc_income_btn": "Prepare Income Certificate →",
+        "svc_tree_title": "Cutting of Jackfruit Trees",
+        "svc_tree_btn": "Prepare Tree Cutting Permit →",
+        "svc_vehicle_title": "Vehicle Transfer (MTA 6 & 8)",
+        "svc_vehicle_btn": "Prepare Vehicle Transfer →",
+        "back_to_services": "‹ Back to services",
+        "rule_in_short": "The rule in short",
+        "not_allowed_wall": "Not allowed on a boundary wall",
+        "not_allowed": "Not allowed",
+        "what_to_do": "What you need to do",
+        "full_explanation": "Full explanation",
+        "official_citation": "Official Citation:",
+        "confirm_wall_note": "Confirm exact setback distances with your local authority before you start building.",
+        "confirm_gen_note": "Confirm any site-specific requirements with your relevant local authority before proceeding.",
+        "at_a_glance": "At a glance",
+        "type_lbl": "Type",
+        "legal_rule": "Legal rule",
+        "law_lbl": "Law",
+        "section_lbl": "Section",
+        "app_form_lbl": "Application form",
+        "docs_to_bring": "Documents to bring",
+        "none_needed": "None needed",
+        "reply_lang_lbl": "Reply language",
+        "how_rule_works": "How the rule works",
+        "diagram_cap": "Illustration of Section 57(2). Openings are only allowed on walls set back from the boundary.",
+        "other_services": "Other services",
+        "view_all_services": "View all services",
+        "prepare_btn": "Prepare ›",
+        "step1_title": "1 · Rules & checklist",
+        "step2_title": "2 · Verify documents",
+        "step3_title": "3 · Download form",
+        "step1_sub_tree": "Offices, penalties & documents",
+        "step1_sub_veh": "Deadlines, offices & documents",
+        "step1_sub_gen": "Offices, timeline & documents",
+        "step2_sub_veh": "Check CR book, licence & NICs",
+        "step2_sub_gen": "Private on-device check",
+        "where_to_go": "Where to go (in order)",
+        "charter_time": "Citizen Charter estimated time",
+        "rules_to_know": "Rules to know",
+        "legal_penalties": "Legal rules & penalties",
+        "protected_tree": "Protected tree",
+        "tree_warn_title": "Do not cut before receiving a Divisional Secretary permit",
+        "stat_fine": "Statutory fine",
+        "imprisonment": "Imprisonment",
+        "unpermitted_logs": "Unpermitted logs",
+        "transfer_rules": "Transfer deadline & rules",
+        "limit_14_days": "14-day limit",
+        "veh_warn_title": "Submit within 14 days of purchase to avoid daily late fees",
+        "transfer_deadline": "Transfer deadline",
+        "late_penalty": "Late penalty",
+        "official_forms": "Official forms",
+        "one_day_service": "One-Day Service",
+        "one_day_desc": "Submit directly at DMT for same-day registration transfer.",
+        "normal_service": "Normal Service",
+        "normal_desc": "Submit via DMT or your local Divisional Secretariat.",
+        "next_verify_docs": "Next: Verify your documents ›",
+        "verify_docs_title": "Verify supporting documents",
+        "verify_docs_sub": "Optional private check before visiting the counter",
+        "privacy_notice": "<strong>Private by design:</strong> Your NIC, phone number, name, and account numbers are blacked out on your device before documents are checked with AI — so your personal details never leave your device.",
+        "verification_results": "Verification results",
+        "status_verified": "Verified",
+        "status_attention": "Needs attention",
+        "back_to_rules": "Back to rules",
+        "back_to_rules_chk": "← Back to rules & checklist",
+        "next_autofill": "Next: Auto-fill official form ›",
+        "opt_form_title": "Optional: Need help filling a blank paper form?",
+        "opt_form_desc": "If you have an empty office form and want box-by-box explanations (plus which sections to leave for the officer), you can open our optional helper below.",
+        "opt_form_open": "Need help filling the form?",
+        "opt_form_hide": "Hide blank form helper",
+        "authorities_title": "Official authorities to contact",
+        "authorities_sub": "Need more information? Contact the relevant Sri Lankan government authorities below.",
+        "gn_office": "Grama Niladhari (GN) Office",
+        "gn_local_note": "Contact your local Grama Niladhari officer",
+        "select_loc_pill": "Select location for number",
+        "gic_title": "Government Information Center — National Hotline",
+        "gic_sub": "Free 24/7 trilingual helpline (Sinhala, Tamil & English)",
+        "loc_prompt_empty": "We can provide direct numbers for your regional authorities if you select your location.",
+        "loc_prompt_set": "Showing regional authority numbers for",
+        "select_location": "Select location",
+        "change_location": "Change location",
+        "save_progress": "Save Progress",
+        "start_new": "Start a New Request",
+        "clear_data": "Clear & Delete Data",
+    },
+    "Sinhala": {
+        "hero_tagline": "ප්‍රතික්ෂේප වීමකින් තොරව ඔබේ රාජ්‍ය සේවා කටයුතු සූදානම් කරගන්න",
+        "ask_or_speak": "ප්‍රශ්නයක් අසන්න හෝ කතා කරන්න",
+        "reply_language": "පිළිතුරු භාෂාව",
+        "ask_placeholder": "ප්‍රශ්නයක් ටයිප් කරන්න හෝ මයික් එක ඔබා කතා කරන්න...",
+        "popular_services": "ජනප්‍රිය පුරවැසි සේවා",
+        "svc_boundary_title": "මායිම් බිත්ති රෙගුලාසි",
+        "svc_boundary_btn": "මායිම් බිත්ති නීතිය බලන්න →",
+        "svc_income_title": "ආදායම් සහතිකය",
+        "svc_income_btn": "ආදායම් සහතිකය සූදානම් කරන්න →",
+        "svc_tree_title": "කොස් ගස් කැපීමේ බලපත්‍රය",
+        "svc_tree_btn": "ගස් කැපීමේ බලපත්‍රය සූදානම් කරන්න →",
+        "svc_vehicle_title": "වාහන හිමිකම් පැවරීම (MTA 6 & 8)",
+        "svc_vehicle_btn": "වාහන පැවරීම සූදානම් කරන්න →",
+        "back_to_services": "‹ සේවා වෙත ආපසු යන්න",
+        "rule_in_short": "කෙටි නීතිමය පැහැදිලි කිරීම",
+        "not_allowed_wall": "මායිම් බිත්තියකට අවසර නැති දේ",
+        "not_allowed": "අවසර නැති දේ",
+        "what_to_do": "ඔබ කළ යුතු දේ",
+        "full_explanation": "සම්පූර්ණ විස්තරය",
+        "official_citation": "නිල නීතිමය සඳහන:",
+        "confirm_wall_note": "ඉදිකිරීම් ආරම්භ කිරීමට පෙර ඔබේ ප්‍රදේශයේ පළාත් පාලන ආයතනයෙන් නිවැරදි දුර ප්‍රමාණ තහවුරු කරගන්න.",
+        "confirm_gen_note": "ඉදිරියට යාමට පෙර අදාළ පළාත් පාලන ආයතනයෙන් නිවැරදි අවශ්‍යතා තහවුරු කරගන්න.",
+        "at_a_glance": "කෙටියෙන්",
+        "type_lbl": "වර්ගය",
+        "legal_rule": "නීතිමය රෙගුලාසිය",
+        "law_lbl": "නීතිය",
+        "section_lbl": "වගන්තිය",
+        "app_form_lbl": "අයදුම්පත",
+        "docs_to_bring": "රැගෙන යා යුතු ලේඛන",
+        "none_needed": "අවශ්‍ය නොවේ",
+        "reply_lang_lbl": "භාෂාව",
+        "how_rule_works": "නීතිය ක්‍රියාත්මක වන ආකාරය",
+        "diagram_cap": "57(2) වගන්තියේ රූප සටහන. ජනෙල් හෝ විවර තැබිය හැක්කේ මායිමෙන් ඇතුළට ගත් බිත්තිවල පමණි.",
+        "other_services": "වෙනත් සේවා",
+        "view_all_services": "සියලු සේවා බලන්න",
+        "prepare_btn": "සූදානම් වන්න ›",
+        "step1_title": "1 · නීති සහ ලේඛන ලැයිස්තුව",
+        "step2_title": "2 · ලේඛන පරීක්ෂා කිරීම",
+        "step3_title": "3 · අයදුම්පත බාගත කිරීම",
+        "step1_sub_tree": "කාර්යාල, දඩ සහ ලේඛන",
+        "step1_sub_veh": "කාලසීමා, කාර්යාල සහ ලේඛන",
+        "step1_sub_gen": "කාර්යාල, කාලය සහ ලේඛන",
+        "step2_sub_veh": "CR පොත, බලපත්‍රය සහ හැඳුනුම්පත්",
+        "step2_sub_gen": "ඔබේ උපාංගයේ පෞද්ගලික පරීක්ෂාව",
+        "where_to_go": "යා යුතු කාර්යාල (පිළිවෙළින්)",
+        "charter_time": "පුරවැසි ප්‍රඥප්ති ඇස්තමේන්තු කාලය",
+        "rules_to_know": "දැනගත යුතු නීති",
+        "legal_penalties": "නීතිමය රෙගුලාසි සහ දඬුවම්",
+        "protected_tree": "ආරක්ෂිත ශාකයකි",
+        "tree_warn_title": "ප්‍රාදේශීය ලේකම් අවසරය නොමැතිව ගස් නොකපන්න",
+        "stat_fine": "නීතිමය දඩය",
+        "imprisonment": "සිර දඬුවම",
+        "unpermitted_logs": "අවසර නැති දැව",
+        "transfer_rules": "පැවරීමේ කාලසීමා සහ නීති",
+        "limit_14_days": "දින 14 කාලසීමාව",
+        "veh_warn_title": "දෛනික ප්‍රමාද ගාස්තු වළක්වා ගැනීමට දින 14ක් ඇතුළත භාර දෙන්න",
+        "transfer_deadline": "පැවරීමේ කාලසීමාව",
+        "late_penalty": "ප්‍රමාද ගාස්තුව",
+        "official_forms": "නිල පෝරම",
+        "one_day_service": "එක්දින සේවාව",
+        "one_day_desc": "එදිනම පැවරීම සඳහා මෝටර් රථ ප්‍රවාහන දෙපාර්තමේන්තුවට සෘජුවම භාර දෙන්න.",
+        "normal_service": "සාමාන්‍ය සේවාව",
+        "normal_desc": "මෝටර් රථ ප්‍රවාහන දෙපාර්තමේන්තුව හෝ ප්‍රාදේශීය ලේකම් කාර්යාලය හරහා භාර දෙන්න.",
+        "next_verify_docs": "ඊළඟට: ලේඛන පරීක්ෂා කරන්න ›",
+        "verify_docs_title": "උපකාරක ලේඛන පරීක්ෂා කරන්න",
+        "verify_docs_sub": "කාර්යාලයට යාමට පෙර ඔබේ උපාංගයේ සිදු කරන පරීක්ෂාව",
+        "privacy_notice": "<strong>පෞද්ගලිකත්වය සුරකී:</strong> ලේඛන AI මගින් පරීක්ෂා කිරීමට පෙර ඔබේ හැඳුනුම්පත් අංකය, දුරකථන අංකය, නම සහ ගිණුම් අංක ඔබේ උපාංගය තුළදීම කළු පැහැයෙන් ආවරණය කෙරේ.",
+        "verification_results": "පරීක්ෂණ ප්‍රතිඵල",
+        "status_verified": "තහවුරු විය",
+        "status_attention": "අවධානය යොමු කරන්න",
+        "back_to_rules": "නීති වෙත ආපසු",
+        "back_to_rules_chk": "← නීති සහ ලැයිස්තුව වෙත ආපසු",
+        "next_autofill": "ඊළඟට: නිල අයදුම්පත පුරවන්න ›",
+        "opt_form_title": "විකල්ප: හිස් කඩදාසි අයදුම්පතක් පිරවීමට උදව් අවශ්‍යද?",
+        "opt_form_desc": "හිස් කාර්යාල අයදුම්පතක එක් එක් කොටුවේ ලිවිය යුතු දේ දැනගැනීමට පහත උදව් මෙවලම විවෘත කරන්න.",
+        "opt_form_open": "අයදුම්පත පිරවීමට උදව් අවශ්‍යද?",
+        "opt_form_hide": "අයදුම්පත් උදව්ව සඟවන්න",
+        "authorities_title": "සම්බන්ධ කරගත හැකි නිල ආයතන",
+        "authorities_sub": "වැඩිදුර තොරතුරු සඳහා පහත ශ්‍රී ලංකා රාජ්‍ය ආයතන සම්බන්ධ කරගන්න.",
+        "gn_office": "ග්‍රාම නිලධාරී කාර්යාලය",
+        "gn_local_note": "ඔබේ ප්‍රදේශයේ ග්‍රාම නිලධාරීතුමා සම්බන්ධ කරගන්න",
+        "select_loc_pill": "අංකය සඳහා ප්‍රදේශය තෝරන්න",
+        "gic_title": "රාජ්‍ය තොරතුරු කේන්ද්‍රය — ජාතික ක්ෂණික ඇමතුම් අංකය",
+        "gic_sub": "පැය 24 පුරා නොමිලේ ත්‍රෛභාෂා සේවාව (සිංහල, දෙමළ සහ ඉංග්‍රීසි)",
+        "loc_prompt_empty": "ඔබේ ප්‍රදේශය තෝරා ගැනීමෙන් ප්‍රාදේශීය කාර්යාලවල සෘජු දුරකථන අංක ලබා ගත හැක.",
+        "loc_prompt_set": "ප්‍රාදේශීය අංක පෙන්වන ප්‍රදේශය:",
+        "select_location": "ප්‍රදේශය තෝරන්න",
+        "change_location": "ප්‍රදේශය වෙනස් කරන්න",
+        "save_progress": "ප්‍රගතිය සුරකින්න",
+        "start_new": "නව ඉල්ලීමක් අරඹන්න",
+        "clear_data": "දත්ත මකා දමන්න",
+    },
+    "Tamil": {
+        "hero_tagline": "நிராகரிப்புகள் இன்றி உங்கள் அரசாங்க சேவை வருகையைத் தயாரிக்கவும்",
+        "ask_or_speak": "கேள்வி கேளுங்கள் அல்லது பேசுங்கள்",
+        "reply_language": "பதில் மொழி",
+        "ask_placeholder": "கேள்வியை தட்டச்சு செய்யவும் அல்லது மைக்கை அழுத்தி பேசவும்...",
+        "popular_services": "பிரபலமான பொதுமக்கள் சேவைகள்",
+        "svc_boundary_title": "எல்லைச் சுவர் விதிமுறைகள்",
+        "svc_boundary_btn": "எல்லைச் சுவர் விதியை பார்க்க →",
+        "svc_income_title": "வருமானச் சான்றிதழ்",
+        "svc_income_btn": "வருமானச் சான்றிதழை தயாரிக்க →",
+        "svc_tree_title": "பலா மரம் வெட்டும் அனுமதிப்பத்திரம்",
+        "svc_tree_btn": "மரம் வெட்டும் அனுமதியை தயாரிக்க →",
+        "svc_vehicle_title": "வாகன உரிமை மாற்றம் (MTA 6 & 8)",
+        "svc_vehicle_btn": "வாகன உரிமை மாற்றத்தை தயாரிக்க →",
+        "back_to_services": "‹ சேவைகளுக்குத் திரும்பு",
+        "rule_in_short": "சுருக்கமான விதிமுறை",
+        "not_allowed_wall": "எல்லைச் சுவரில் அனுமதிக்கப்படாதவை",
+        "not_allowed": "அனுமதிக்கப்படாதவை",
+        "what_to_do": "நீங்கள் செய்ய வேண்டியவை",
+        "full_explanation": "முழு விளக்கம்",
+        "official_citation": "அதிகாரப்பூர்வ சட்ட மேற்கோள்:",
+        "confirm_wall_note": "கட்டுமானத்தைத் தொடங்கும் முன் உங்கள் உள்ளூராட்சி மன்றத்துடன் துல்லியமான இடைவெளிகளை உறுதிப்படுத்தவும்.",
+        "confirm_gen_note": "தொடரும் முன் சம்பந்தப்பட்ட உள்ளூராட்சி அதிகாரியுடன் தேவைகளை உறுதிப்படுத்தவும்.",
+        "at_a_glance": "சுருக்கமாக",
+        "type_lbl": "வகை",
+        "legal_rule": "சட்ட விதிமுறை",
+        "law_lbl": "சட்டம்",
+        "section_lbl": "பிரிவு",
+        "app_form_lbl": "விண்ணப்பப் படிவம்",
+        "docs_to_bring": "கொண்டு செல்ல வேண்டிய ஆவணங்கள்",
+        "none_needed": "தேவையில்லை",
+        "reply_lang_lbl": "மொழி",
+        "how_rule_works": "விதிமுறை செயல்படும் விதம்",
+        "diagram_cap": "பிரிவு 57(2) விளக்கப்படம். எல்லையிலிருந்து பின்னோக்கி உள்ள சுவர்களில் மட்டுமே ஜன்னல்கள் அமைக்கலாம்.",
+        "other_services": "பிற சேவைகள்",
+        "view_all_services": "அனைத்து சேவைகளையும் காண்க",
+        "prepare_btn": "தயாராகுங்கள் ›",
+        "step1_title": "1 · விதிகள் & ஆவணப் பட்டியல்",
+        "step2_title": "2 · ஆவணங்களைச் சரிபார்க்கவும்",
+        "step3_title": "3 · படிவத்தைப் பதிவிறக்கவும்",
+        "step1_sub_tree": "அலுவலகங்கள், அபராதம் & ஆவணங்கள்",
+        "step1_sub_veh": "காலக்கெடு, அலுவலகங்கள் & ஆவணங்கள்",
+        "step1_sub_gen": "அலுவலகங்கள், நேரம் & ஆவணங்கள்",
+        "step2_sub_veh": "CR புத்தகம், உரிமம் & NIC",
+        "step2_sub_gen": "உங்கள் சாதனத்தில் தனிப்பட்ட சரிபார்ப்பு",
+        "where_to_go": "செல்ல வேண்டிய அலுவலகங்கள் (வரிசையாக)",
+        "charter_time": "குடிமக்கள் சாசன மதிப்பீட்டு நேரம்",
+        "rules_to_know": "அறிந்து கொள்ள வேண்டிய விதிகள்",
+        "legal_penalties": "சட்ட விதிகள் & அபராதங்கள்",
+        "protected_tree": "பாதுகாக்கப்பட்ட மரம்",
+        "tree_warn_title": "பிரதேச செயலாளர் அனுமதியின்றி மரம் வெட்ட வேண்டாம்",
+        "stat_fine": "சட்ட அபராதம்",
+        "imprisonment": "சிறைத்தண்டனை",
+        "unpermitted_logs": "அனுமதியற்ற மரங்கள்",
+        "transfer_rules": "மாற்ற காலக்கெடு & விதிகள்",
+        "limit_14_days": "14 நாட்கள் வரம்பு",
+        "veh_warn_title": "தாமதக் கட்டணத்தைத் தவிர்க்க 14 நாட்களுக்குள் சமர்ப்பிக்கவும்",
+        "transfer_deadline": "மாற்ற காலக்கெடு",
+        "late_penalty": "தாமதக் கட்டணம்",
+        "official_forms": "அதிகாரப்பூர்வ படிவங்கள்",
+        "one_day_service": "ஒரு நாள் சேவை",
+        "one_day_desc": "அதே நாளில் பதிவு மாற்றத்திற்கு DMT அலுவலகத்தில் நேரடியாகச் சமர்ப்பிக்கவும்.",
+        "normal_service": "சாதாரண சேவை",
+        "normal_desc": "DMT அல்லது உங்கள் பிரதேச செயலகம் மூலம் சமர்ப்பிக்கவும்.",
+        "next_verify_docs": "அடுத்து: ஆவணங்களைச் சரிபார்க்கவும் ›",
+        "verify_docs_title": "ஆதார ஆவணங்களைச் சரிபார்க்கவும்",
+        "verify_docs_sub": "அலுவலகம் செல்லும் முன் விருப்பத் தனிப்பட்ட சரிபார்ப்பு",
+        "privacy_notice": "<strong>தனியுரிமை பாதுகாப்பு:</strong> ஆவணங்கள் AI மூலம் சரிபார்க்கப்படும் முன் உங்கள் NIC, தொலைபேசி எண், பெயர் மற்றும் கணக்கு எண்கள் உங்கள் சாதனத்திலேயே கருப்பு நிறத்தில் மறைக்கப்படும்.",
+        "verification_results": "சரிபார்ப்பு முடிவுகள்",
+        "status_verified": "சரிபார்க்கப்பட்டது",
+        "status_attention": "கவனம் தேவை",
+        "back_to_rules": "விதிகளுக்குத் திரும்பு",
+        "back_to_rules_chk": "← விதிகள் & பட்டியலுக்குத் திரும்பு",
+        "next_autofill": "அடுத்து: அதிகாரப்பூர்வ படிவத்தை நிரப்பவும் ›",
+        "opt_form_title": "விருப்பம்: வெற்று காகிதப் படிவத்தை நிரப்ப உதவி தேவையா?",
+        "opt_form_desc": "காலியான அலுவலகப் படிவத்தின் ஒவ்வொரு பெட்டியிலும் என்ன எழுத வேண்டும் என்பதை அறிய கீழே உள்ள உதவியைத் திறக்கவும்.",
+        "opt_form_open": "படிவத்தை நிரப்ப உதவி தேவையா?",
+        "opt_form_hide": "படிவ உதவியை மறை",
+        "authorities_title": "தொடர்பு கொள்ள வேண்டிய அதிகாரப்பூர்வ நிறுவனங்கள்",
+        "authorities_sub": "மேலதிக தகவல்களுக்கு கீழே உள்ள இலங்கை அரசாங்க நிறுவனங்களைத் தொடர்பு கொள்ளவும்.",
+        "gn_office": "கிராம அலுவலர் (GN) அலுவலகம்",
+        "gn_local_note": "உங்கள் பகுதி கிராம அலுவலரைத் தொடர்பு கொள்ளவும்",
+        "select_loc_pill": "எண்ணுக்கு இடத்தைத் தேர்ந்தெடுக்கவும்",
+        "gic_title": "அரசாங்க தகவல் மையம் — தேசிய அவசர எண்",
+        "gic_sub": "24/7 இலவச மும்மொழி உதவி (சிங்களம், தமிழ் & ஆங்கிலம்)",
+        "loc_prompt_empty": "உங்கள் இடத்தைத் தேர்ந்தெடுத்தால் பிராந்திய அலுவலகங்களின் நேரடி எண்களைப் பெறலாம்.",
+        "loc_prompt_set": "பிராந்திய எண்கள் காட்டப்படும் பகுதி:",
+        "select_location": "இடத்தைத் தேர்ந்தெடுக்கவும்",
+        "change_location": "இடத்தை மாற்று",
+        "save_progress": "முன்னேற்றத்தைச் சேமி",
+        "start_new": "புதிய கோரிக்கையைத் தொடங்கு",
+        "clear_data": "தரவை அழி",
+    },
+}
+
+
+def _ui_t(key: str, lang: str = "English") -> str:
+    norm = _normalize_ui_lang(lang)
+    return _UI_STRINGS.get(norm, _UI_STRINGS["English"]).get(key) or _UI_STRINGS["English"].get(key, key)
+
+
+def _run_with_live_progress(
+    fn: Callable[[], Any],
+    loader: _FrostedLoader,
+    start_pct: int,
+    cap_pct: int,
+    stages: list[tuple[int, str, str]],
+    tick_seconds: float = 0.26,
+) -> Any:
+    """Run a blocking task in a background thread while smoothly advancing the progressive bar."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(fn)
+        pct = float(start_pct)
+        while not future.done():
+            time.sleep(tick_seconds)
+            if future.done():
+                break
+            remaining = max(0.0, float(cap_pct) - pct)
+            step = max(1.4, remaining * 0.16)
+            pct = min(float(cap_pct), pct + step)
+            cur_pct = int(round(pct))
+            cur_stage, cur_msg = stages[0][1], stages[0][2]
+            for thresh, stg, msg in stages:
+                if cur_pct >= thresh:
+                    cur_stage, cur_msg = stg, msg
+            loader.update(cur_msg, progress=cur_pct, stage=cur_stage)
+        return future.result()
 
 
 def _run_analysis(
@@ -472,41 +1245,74 @@ def _run_analysis(
     audio_mime: str = "audio/wav",
 ) -> None:
     pref_lang = st.session_state.get("preferred_language", "Auto")
-    live_box = st.empty()
-    if audio_bytes:
-        with live_box.container():
-            st.audio(audio_bytes, format=audio_mime)
-            transcript_slot = st.empty()
-            transcript_slot.info("**Listening and transcribing your voice recording...**")
-            st.button(
-                "⏹ Stop & Re-record",
-                key="stop_during_analysis",
-                help="Wrong transcription? Click to cancel and try again.",
-            )
-
-    with st.status("Preparing your personalized guidance...", expanded=True) as status:
-        try:
+    total_steps = 3 if audio_bytes else 2
+    initial_step = (
+        "Listening and transcribing your Sinhala, Tamil, or English voice recording..."
+        if audio_bytes
+        else "Checking official Sri Lankan Acts, circulars, and Citizen Charters..."
+    )
+    try:
+        with _FrostedLoader(
+            title="Preparing your service guide",
+            step_text=initial_step,
+            icon="service",
+            footnote="Matching your request against official Sri Lankan regulations",
+            progress=12,
+            stage=f"Step 1 of {total_steps}",
+        ) as loader:
             transcript: str | None = None
             if audio_bytes:
-                st.write("Transcribing your voice recording...")
-                transcript = transcribe_citizen_audio(
+                transcript = _run_with_live_progress(
+                    lambda: transcribe_citizen_audio(
+                        audio_bytes=audio_bytes,
+                        audio_mime_type=audio_mime,
+                    ),
+                    loader=loader,
+                    start_pct=12,
+                    cap_pct=38,
+                    stages=[
+                        (12, f"Step 1 of {total_steps}", "Listening to your voice recording..."),
+                        (24, f"Step 1 of {total_steps}", "Transcribing Sinhala, Tamil, or English speech..."),
+                    ],
+                )
+                loader.update(
+                    "Checking official Sri Lankan Acts, circulars, and Citizen Charters...",
+                    progress=42,
+                    stage=f"Step 2 of {total_steps}",
+                )
+
+            an_start = 42 if audio_bytes else 16
+            an_stages = (
+                [
+                    (42, f"Step 2 of {total_steps}", "Checking official Sri Lankan Acts and circulars..."),
+                    (62, f"Step 2 of {total_steps}", "Reading relevant legal sections and requirements..."),
+                    (78, f"Step 2 of {total_steps}", "Preparing your office sequence and checklist..."),
+                ]
+                if audio_bytes
+                else [
+                    (16, f"Step 1 of {total_steps}", "Checking official Sri Lankan Acts and circulars..."),
+                    (40, f"Step 1 of {total_steps}", "Reading relevant legal sections and requirements..."),
+                    (66, f"Step 1 of {total_steps}", "Preparing your office sequence and checklist..."),
+                ]
+            )
+            result = _run_with_live_progress(
+                lambda: analyze_citizen_request(
+                    user_text=user_text,
                     audio_bytes=audio_bytes,
                     audio_mime_type=audio_mime,
-                )
-                if transcript:
-                    transcript_slot.info(f"**Heard from voice:** {transcript}")
-                else:
-                    transcript_slot.warning("Could not detect clear speech in the recording.")
-
-            st.write("Checking official Sri Lankan Acts, circulars, and Citizen Charters...")
-            result = analyze_citizen_request(
-                user_text=user_text,
-                audio_bytes=audio_bytes,
-                audio_mime_type=audio_mime,
-                preferred_language=pref_lang,
-                precomputed_transcript=transcript,
+                    preferred_language=pref_lang,
+                    precomputed_transcript=transcript,
+                ),
+                loader=loader,
+                start_pct=an_start,
+                cap_pct=88,
+                stages=an_stages,
             )
-            st.write("Building your office sequence and readiness checklist...")
+            loader.update(
+                "Finalizing your personalized service page...",
+                progress=95,
+                stage=f"Step {total_steps} of {total_steps}",
+            )
             st.session_state["user_query"] = (user_text or "").strip() or result.get("voice_transcript", "")
             st.session_state["last_audio_bytes"] = audio_bytes
             st.session_state["last_audio_mime"] = audio_mime
@@ -517,17 +1323,23 @@ def _run_analysis(
                 if k.startswith("chk_doc_"):
                     del st.session_state[k]
             st.session_state["verified_docs"] = []
+            st.session_state["local_pii_ram"] = _empty_local_pii_ram()
             st.session_state["extracted_fields"] = {}
+            st.session_state["doc_low_confidence_fields"] = []
+            st.session_state["doc_detected_languages"] = []
+            st.session_state["prefill_version"] = int(st.session_state.get("prefill_version", 0)) + 1
             st.session_state["pending_redacted_docs"] = []
             st.session_state["paper_form_guide"] = None
+            st.session_state["paper_guide_pdf_bytes"] = None
+            st.session_state["show_paper_form_helper"] = False
             st.session_state["generated_pdf_bytes"] = None
+            st.session_state["generated_pdf_name"] = ""
+            st.session_state["pdf_preview_payload"] = None
             st.session_state["active_step"] = 1
-            live_box.empty()
-            status.update(label="Guidance ready!", state="complete", expanded=False)
-            st.rerun()
-        except Exception as exc:
-            status.update(label="Could not complete analysis", state="error", expanded=True)
-            st.error(f"Could not analyze your request: {exc}")
+            loader.update("Guidance ready!", progress=100, stage="Complete")
+        st.rerun()
+    except Exception as exc:
+        st.error(f"Could not analyze your request: {exc}")
 
 
 def _auto_tick_matching_doc(verified_doc_type: str, required_docs: list[str]) -> None:
@@ -552,7 +1364,7 @@ def _build_whatsapp_checklist_text(case_data: dict[str, Any], checked_map: dict[
     docs = case_data.get("required_documents") or []
     est = case_data.get("estimated_time", "")
 
-    lines = [f"SahanaGov Checklist — {service}"]
+    lines = [f"Serve Lanka Checklist — {service}"]
     if est:
         lines.append(f"Estimated Time: {est}")
     if steps:
@@ -682,6 +1494,593 @@ def _is_vehicle_transfer_service(case_data: dict[str, Any], service_name: str) -
     return any(k in blob for k in ("vehicle", "motor", "transfer", "mta", "car", "ownership", "dmt", "වාහන", "வாகன"))
 
 
+_OFFICIAL_CONTACTS_CACHE: dict[str, Any] | None = None
+_OFFICIAL_CONTACTS_PATH = Path(__file__).resolve().parent / "official_contacts.json"
+
+
+def _load_official_contacts() -> dict[str, Any]:
+    """Load verified Sri Lankan government authority contacts from official_contacts.json."""
+    global _OFFICIAL_CONTACTS_CACHE
+    if _OFFICIAL_CONTACTS_CACHE is None:
+        try:
+            _OFFICIAL_CONTACTS_CACHE = json.loads(_OFFICIAL_CONTACTS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            _OFFICIAL_CONTACTS_CACHE = {"national": {}, "districts": {}}
+    return _OFFICIAL_CONTACTS_CACHE
+
+
+def _infer_authorities_service_kind(case_data: dict[str, Any], service_name: str) -> str:
+    """Map an active case to its verified authority contact template."""
+    law_citation = str(case_data.get("law_citation") or "")
+    law_summary = str(case_data.get("law_summary") or "")
+    if _is_boundary_wall_rule(service_name, law_citation, law_summary):
+        return "boundary_wall"
+    if _is_tree_felling_service(case_data, service_name):
+        return "tree_felling"
+    if _is_vehicle_transfer_service(case_data, service_name):
+        return "vehicle_transfer"
+    blob = f"{service_name} {law_citation}".lower()
+    if case_data.get("form_template_id") == "nic_drp_1_7_8" or any(
+        k in blob for k in ("nic", "identity card", "registration of persons", "drp", "හැඳුනුම්පත", "அடையாள")
+    ):
+        return "nic"
+    if any(k in blob for k in ("income", "adayam", "ආදායම්", "வருமான")):
+        return "income_cert"
+    return "general"
+
+
+def _render_authority_item_html(
+    name: str,
+    phone: str = "",
+    alt_phone: str = "",
+    website: str = "",
+    pending_text: str = "",
+    resolved: bool = False,
+) -> str:
+    """Build compact single-line HTML for one verified authority card item (no verbose sub-sentence)."""
+    phone_svg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>'
+    cls = "auth-item auth-item-resolved" if resolved else "auth-item"
+    action_parts: list[str] = []
+    if phone:
+        tel_href = re.sub(r"[^0-9+]", "", phone)
+        action_parts.append(
+            f'<a class="auth-phone-link" href="tel:{html.escape(tel_href)}">{phone_svg}<span>{html.escape(phone)}</span></a>'
+        )
+    if alt_phone:
+        alt_href = re.sub(r"[^0-9+]", "", alt_phone)
+        action_parts.append(
+            f'<a class="auth-phone-link" href="tel:{html.escape(alt_href)}">{phone_svg}<span>{html.escape(alt_phone)}</span></a>'
+        )
+    if website:
+        clean_host = website.replace("https://", "").replace("http://", "").rstrip("/")
+        action_parts.append(
+            f'<a class="auth-web-link" href="{html.escape(website)}" target="_blank" rel="noopener noreferrer">{html.escape(clean_host)}</a>'
+        )
+    if action_parts:
+        bottom_html = f'<div class="auth-phone-row">{"".join(action_parts)}</div>'
+    elif pending_text:
+        bottom_html = f'<div class="auth-pending-pill">{html.escape(pending_text)}</div>'
+    else:
+        bottom_html = ""
+    return f'<div class="{cls}"><div class="auth-name">{html.escape(name)}</div>{bottom_html}</div>'
+
+
+def _render_authorities_card(service_kind: str, key_prefix: str, ui_lang: str = "English") -> None:
+    """
+    Render the compact two-state 'Official authorities to contact' card using verified
+    contacts from official_contacts.json and a manual (no-GPS-tracking) District
+    & Divisional Secretariat selector.
+    """
+    contacts = _load_official_contacts()
+    national = contacts.get("national", {})
+    districts = contacts.get("districts", {})
+    district_names = sorted(districts.keys())
+
+    sel_district = str(st.session_state.get("selected_district") or "").strip()
+    sel_division = str(st.session_state.get("selected_division") or "").strip()
+    if sel_district not in districts:
+        sel_district = ""
+        sel_division = ""
+
+    dist_obj = districts.get(sel_district, {}) if sel_district else {}
+    dist_sec = dist_obj.get("district_secretariat") or {}
+    divisions_map = dist_obj.get("divisions") or {}
+    div_obj = divisions_map.get(sel_division) if (sel_division and sel_division in divisions_map) else None
+    ds_info = (div_obj or {}).get("ds") if div_obj else None
+    la_info = (div_obj or {}).get("local_authority") if div_obj else None
+
+    has_loc = bool(sel_district)
+    loc_label = (
+        f"{sel_division}, {sel_district}"
+        if (sel_district and sel_division and not sel_division.startswith("Other area"))
+        else (f"{sel_district} District" if sel_district else "")
+    )
+
+    items_html: list[str] = []
+    select_pill = _ui_t("select_loc_pill", ui_lang)
+
+    def _add_gn_item() -> None:
+        items_html.append(
+            _render_authority_item_html(
+                name=_ui_t("gn_office", ui_lang),
+                pending_text=_ui_t("gn_local_note", ui_lang),
+            )
+        )
+
+    def _add_ds_item() -> None:
+        if has_loc and ds_info:
+            items_html.append(
+                _render_authority_item_html(
+                    name=ds_info["name"],
+                    phone=ds_info.get("phone", ""),
+                    website=ds_info.get("website", ""),
+                    resolved=True,
+                )
+            )
+        elif has_loc and dist_sec:
+            items_html.append(
+                _render_authority_item_html(
+                    name=f"Divisional Secretariat ({sel_district})",
+                    website=dist_sec.get("website", ""),
+                    pending_text="Check district portal",
+                )
+            )
+        else:
+            items_html.append(
+                _render_authority_item_html(
+                    name="Divisional Secretariat",
+                    pending_text=select_pill,
+                )
+            )
+
+    def _add_local_council_item() -> None:
+        if has_loc and la_info:
+            items_html.append(
+                _render_authority_item_html(
+                    name=la_info["name"],
+                    phone=la_info.get("phone", ""),
+                    website=la_info.get("website", ""),
+                    resolved=True,
+                )
+            )
+        elif has_loc and dist_sec:
+            items_html.append(
+                _render_authority_item_html(
+                    name=f"Municipal / Urban Council / Pradeshiya Sabha ({sel_district})",
+                    website=dist_sec.get("website", ""),
+                    pending_text="Confirm via 1919",
+                )
+            )
+        else:
+            items_html.append(
+                _render_authority_item_html(
+                    name="Municipal / Urban Council / Pradeshiya Sabha",
+                    pending_text=select_pill,
+                )
+            )
+
+    def _add_district_sec_item() -> None:
+        if has_loc and dist_sec:
+            items_html.append(
+                _render_authority_item_html(
+                    name=dist_sec["name"],
+                    phone=dist_sec.get("phone", ""),
+                    alt_phone=dist_sec.get("alt_phone", ""),
+                    website=dist_sec.get("website", ""),
+                    resolved=True,
+                )
+            )
+        else:
+            items_html.append(
+                _render_authority_item_html(
+                    name="District Secretariat",
+                    pending_text=select_pill,
+                )
+            )
+
+    if service_kind == "boundary_wall":
+        uda = national.get("uda")
+        if uda:
+            items_html.append(
+                _render_authority_item_html(
+                    name=uda["name"],
+                    phone=uda.get("phone", ""),
+                    alt_phone=uda.get("alt_phone", ""),
+                    website=uda.get("website", ""),
+                    resolved=True,
+                )
+            )
+        _add_local_council_item()
+        _add_ds_item()
+        _add_district_sec_item()
+    elif service_kind == "vehicle_transfer":
+        dmt = national.get("dmt")
+        if dmt:
+            items_html.append(
+                _render_authority_item_html(
+                    name=dmt["name"],
+                    phone=dmt.get("phone", ""),
+                    alt_phone=dmt.get("alt_phone", ""),
+                    website=dmt.get("website", ""),
+                    resolved=True,
+                )
+            )
+        _add_ds_item()
+        _add_district_sec_item()
+    elif service_kind == "tree_felling":
+        _add_gn_item()
+        _add_ds_item()
+        _add_district_sec_item()
+    elif service_kind == "nic":
+        drp = national.get("drp")
+        if drp:
+            items_html.append(
+                _render_authority_item_html(
+                    name=drp["name"],
+                    phone=drp.get("phone", ""),
+                    alt_phone=drp.get("alt_phone", ""),
+                    website=drp.get("website", ""),
+                    resolved=True,
+                )
+            )
+        _add_gn_item()
+        _add_ds_item()
+        _add_district_sec_item()
+    else:
+        _add_gn_item()
+        _add_ds_item()
+        _add_district_sec_item()
+
+    gic = national.get("gic_1919") or {}
+    gic_phone = gic.get("phone", "1919")
+    phone_svg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>'
+
+    badge_html = (
+        f'<span class="ws-badge-blue">{html.escape(loc_label)}</span>'
+        if has_loc
+        else ""
+    )
+
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="ws-card-head"><h2>{html.escape(_ui_t("authorities_title", ui_lang))}</h2>{badge_html}</div>'
+            f'<div class="auth-header-sub">{html.escape(_ui_t("authorities_sub", ui_lang))}</div>'
+            f'<div class="auth-grid">{"".join(items_html)}</div>'
+            '<div class="auth-gic-strip">'
+            '<div class="auth-gic-left">'
+            f'<div class="auth-gic-title">{html.escape(_ui_t("gic_title", ui_lang))}</div>'
+            f'<div class="auth-gic-sub">{html.escape(_ui_t("gic_sub", ui_lang))}</div>'
+            '</div>'
+            '<div class="auth-phone-row" style="margin-top:0;">'
+            f'<a class="auth-phone-link" href="tel:{html.escape(gic_phone)}">{phone_svg}<span>{html.escape(gic_phone)}</span></a>'
+            '<a class="auth-web-link" href="https://www.gic.gov.lk" target="_blank" rel="noopener noreferrer">gic.gov.lk</a>'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+        loc_msg_col, loc_btn_col = st.columns([2.2, 1.0], gap="medium", vertical_alignment="center")
+        with loc_msg_col:
+            if has_loc:
+                st.markdown(
+                    f'<div class="auth-loc-prompt">{html.escape(_ui_t("loc_prompt_set", ui_lang))} <strong>{html.escape(loc_label)}</strong>.</div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    f'<div class="auth-loc-prompt">{html.escape(_ui_t("loc_prompt_empty", ui_lang))}</div>',
+                    unsafe_allow_html=True,
+                )
+        with loc_btn_col:
+            pop_label = _ui_t("change_location", ui_lang) if has_loc else _ui_t("select_location", ui_lang)
+            with st.popover(pop_label, use_container_width=True):
+                st.caption("Choose your District and Divisional Secretariat area (no GPS tracking).")
+                dist_options = ["-- Select District --", *district_names]
+                cur_dist_idx = dist_options.index(sel_district) if sel_district in dist_options else 0
+                chosen_dist = st.selectbox(
+                    "District",
+                    options=dist_options,
+                    index=cur_dist_idx,
+                    key=f"{key_prefix}_auth_district",
+                )
+                chosen_div = ""
+                if chosen_dist != "-- Select District --":
+                    avail_divs = sorted((districts.get(chosen_dist, {}).get("divisions") or {}).keys())
+                    div_options = [*avail_divs, f"Other area in {chosen_dist}"]
+                    cur_div_idx = div_options.index(sel_division) if (chosen_dist == sel_district and sel_division in div_options) else 0
+                    chosen_div = st.selectbox(
+                        "Divisional Secretariat / Area",
+                        options=div_options,
+                        index=cur_div_idx,
+                        key=f"{key_prefix}_auth_division_{chosen_dist}",
+                    )
+                btn_c1, btn_c2 = st.columns([1.4, 1.0], gap="small")
+                with btn_c1:
+                    if st.button(
+                        "Show numbers",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=(chosen_dist == "-- Select District --"),
+                        key=f"{key_prefix}_auth_apply",
+                    ):
+                        st.session_state["selected_district"] = chosen_dist
+                        st.session_state["selected_division"] = chosen_div
+                        st.rerun()
+                with btn_c2:
+                    if has_loc and st.button(
+                        "Clear",
+                        type="secondary",
+                        use_container_width=True,
+                        key=f"{key_prefix}_auth_clear",
+                    ):
+                        st.session_state["selected_district"] = ""
+                        st.session_state["selected_division"] = ""
+                        st.rerun()
+
+
+def _render_optional_paper_form_helper(service_name: str, output_lang: str) -> None:
+    """Render the optional blank paper form guide (demoted from a main step)."""
+    with st.container(border=True):
+        st.markdown(
+            '<div class="ws-card-head">'
+            '<h2>Optional: Blank paper form helper</h2>'
+            '<span class="ws-badge-subtle">Optional tool</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Upload a photo or PDF of the empty office form before writing on it to see what each box asks for "
+            "and which sections to leave for the officer. Always double-check any auto-filled entries before copying onto the paper form."
+        )
+
+        blank_form = st.file_uploader(
+            f"Upload blank paper form (JPG, PNG, or PDF · Max {MAX_UPLOAD_MB} MB)",
+            type=["jpg", "jpeg", "png", "pdf"],
+            key="blank_form_uploader",
+        )
+        form_page_idx = 0
+        raw_form_bytes = b""
+        if blank_form is not None:
+            raw_form_bytes = blank_form.getvalue()
+            if len(raw_form_bytes) > MAX_UPLOAD_BYTES:
+                st.error(
+                    f"`{blank_form.name}` exceeds the {MAX_UPLOAD_MB} MB limit. Please upload a smaller image or PDF."
+                )
+                blank_form = None
+        if blank_form is not None:
+            form_pages = get_upload_page_count(raw_form_bytes, filename=blank_form.name)
+            if form_pages > 1:
+                selected_form_page = st.number_input(
+                    f"Select blank form PDF page (1 – {form_pages})",
+                    min_value=1,
+                    max_value=form_pages,
+                    value=1,
+                    step=1,
+                    key="blank_form_pdf_page",
+                )
+                form_page_idx = int(selected_form_page) - 1
+
+            if st.button("Decode blank form boxes", type="primary", use_container_width=True, key="decode_blank_form_btn"):
+                try:
+                    with _FrostedLoader(
+                        title="Decoding blank paper form",
+                        step_text="Preparing form image on your device...",
+                        icon="verify",
+                        footnote="Preparing a box-by-box guide in your language",
+                        progress=20,
+                        stage="Step 1 of 3",
+                    ) as loader:
+                        form_img_bytes = render_upload_to_jpeg_bytes(
+                            raw_form_bytes,
+                            filename=blank_form.name,
+                            page_index=form_page_idx,
+                        )
+                        guide = _run_with_live_progress(
+                            lambda: generate_paper_form_guide(
+                                blank_form_image_bytes=form_img_bytes,
+                                user_language=output_lang,
+                                service_name=service_name,
+                            ),
+                            loader=loader,
+                            start_pct=28,
+                            cap_pct=90,
+                            stages=[
+                                (28, "Step 2 of 3", "Reading every box and label on your form..."),
+                                (55, "Step 2 of 3", "Identifying office-use-only sections..."),
+                                (76, "Step 2 of 3", "Preparing plain-language filling instructions..."),
+                            ],
+                        )
+                        loader.update("Finalizing editable box-by-box guide...", progress=95, stage="Step 3 of 3")
+                        st.session_state["paper_form_guide"] = guide
+                        st.session_state["paper_guide_version"] = int(st.session_state.get("paper_guide_version", 0)) + 1
+                        st.session_state["paper_guide_pdf_bytes"] = None
+                        loader.update("Form guide ready!", progress=100, stage="Complete")
+                except Exception as exc:
+                    st.error(f"Could not generate form guide: {exc}")
+
+        guide_data = st.session_state.get("paper_form_guide")
+        if guide_data:
+            local_profile = _build_local_citizen_profile(
+                st.session_state.get("extracted_fields", {}),
+                st.session_state.get("local_pii_ram", {}),
+            )
+            steps_list = guide_data.get("steps", [])
+            resolved_vals = [_resolve_paper_box_value(s, local_profile) for s in steps_list]
+            fillable_count = sum(1 for s in steps_list if not s.get("leave_blank"))
+            filled_box_count = sum(1 for v in resolved_vals if v)
+            guide_ver = int(st.session_state.get("paper_guide_version", 0))
+            prefill_ver = int(st.session_state.get("prefill_version", 0))
+
+            guide_badge = (
+                f'<span class="ws-pg-chip ws-pg-chip-you">{filled_box_count} of {fillable_count} boxes suggested on device</span>'
+                if filled_box_count > 0
+                else '<span class="ws-badge-blue">Editable box-by-box guide</span>'
+            )
+            st.markdown(
+                f'<div class="ws-card-head" style="margin-top:0.5rem;"><h2>{html.escape(str(guide_data.get("form_title", "Paper Form")))}</h2>'
+                f'{guide_badge}</div>',
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                "Review or edit any suggested box below before writing on your physical paper form."
+                if filled_box_count > 0
+                else "Type directly into any box below if you want to draft your entries before filling the paper form."
+            )
+            _non_en_langs_pg = [l for l in st.session_state.get("doc_detected_languages", []) if l and l != "English"]
+            _lc_fields_pg = [str(f).replace("_", " ") for f in st.session_state.get("doc_low_confidence_fields", []) if str(f).strip()]
+            if filled_box_count > 0 and (_non_en_langs_pg or _lc_fields_pg):
+                _pg_prefix = (
+                    f"Some entries were transliterated from {', '.join(_non_en_langs_pg)} documents. "
+                    if _non_en_langs_pg
+                    else ""
+                )
+                _pg_suffix = (
+                    f"Please check the spelling of: <strong>{html.escape(', '.join(_lc_fields_pg))}</strong>."
+                    if _lc_fields_pg
+                    else "Please double-check English spellings in the editable boxes below."
+                )
+                st.markdown(
+                    f'<div class="fds-alert fds-alert-info">{_pg_prefix}{_pg_suffix}</div>',
+                    unsafe_allow_html=True,
+                )
+
+            edited_entries: list[dict[str, Any]] = []
+            for s_idx, (step, known_val) in enumerate(zip(steps_list, resolved_vals)):
+                is_blank = bool(step.get("leave_blank"))
+                b_num = str(step.get("box_number", ""))
+                b_lbl = str(step.get("field_label", ""))
+                b_desc = str(step.get("what_to_write", ""))
+
+                if is_blank:
+                    st.markdown(
+                        '<div class="ws-box-item">'
+                        '<div class="ws-box-head">'
+                        f'<span class="ws-box-title">Box {html.escape(b_num)} — {html.escape(b_lbl)}</span>'
+                        '<span class="ws-tag-blank">Leave blank · Office use</span>'
+                        '</div>'
+                        f'<div class="ws-box-desc">{html.escape(b_desc)}</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
+                    edited_entries.append(
+                        {
+                            "box_number": b_num,
+                            "field_label": b_lbl,
+                            "what_to_write": b_desc,
+                            "leave_blank": True,
+                            "value": "",
+                        }
+                    )
+                else:
+                    item_cls = "ws-box-item ws-box-item-filled" if known_val else "ws-box-item"
+                    tag_lbl = "Suggested on device · Editable" if known_val else "Write here · Editable"
+                    st.markdown(
+                        f'<div class="{item_cls}" style="margin-bottom:0.25rem;">'
+                        '<div class="ws-box-head">'
+                        f'<span class="ws-box-title">Box {html.escape(b_num)} — {html.escape(b_lbl)}</span>'
+                        f'<span class="ws-tag-write">{tag_lbl}</span>'
+                        '</div>'
+                        f'<div class="ws-box-desc">{html.escape(b_desc)}</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
+                    box_val = st.text_input(
+                        f"Box {b_num} — {b_lbl}",
+                        value=known_val,
+                        placeholder="Type or edit what to write in this box...",
+                        label_visibility="collapsed",
+                        key=f"paper_box_v{guide_ver}_p{prefill_ver}_{s_idx}",
+                    )
+                    edited_entries.append(
+                        {
+                            "box_number": b_num,
+                            "field_label": b_lbl,
+                            "what_to_write": b_desc,
+                            "leave_blank": False,
+                            "value": box_val.strip(),
+                        }
+                    )
+
+            office_boxes = guide_data.get("office_use_boxes") or []
+            if office_boxes:
+                st.markdown(
+                    f'<div class="law-citation-bar"><strong>Do not fill (office use only):</strong> {html.escape(", ".join(office_boxes))}</div>',
+                    unsafe_allow_html=True,
+                )
+            tips = guide_data.get("tips") or []
+            if tips:
+                st.markdown("**Counter tips:**")
+                for tip in tips:
+                    st.write(f"• {tip}")
+
+            summary_lines = [f"{guide_data.get('form_title', 'Paper Form')} — Filled Box Guide"]
+            for ent in edited_entries:
+                if ent["leave_blank"]:
+                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): [LEAVE BLANK — Office Use]")
+                elif ent["value"]:
+                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): {ent['value']}")
+                else:
+                    summary_lines.append(f"Box {ent['box_number']} ({ent['field_label']}): {ent['what_to_write']}")
+            generated_text = "\n".join(summary_lines)
+
+            with st.expander("Review or edit final generated guide text"):
+                st.text_area(
+                    "Editable generated output",
+                    value=generated_text,
+                    height=220,
+                    key=f"paper_guide_outcome_v{guide_ver}_p{prefill_ver}_{hash(generated_text)}",
+                )
+
+            if st.button("Prepare print-ready filled guide (PDF)", type="primary", use_container_width=True, key="gen_paper_guide_pdf"):
+                guide_title = str(guide_data.get("form_title", "Paper Form"))
+                guide_fname = f"servelanka_{service_name.lower().replace(' ', '_')}_guide.pdf"
+                with _FrostedLoader(
+                    title="Preparing your print-ready guide",
+                    step_text="Building your personalized box-by-box PDF guide...",
+                    icon="pdf",
+                    footnote="Generated privately in local RAM",
+                    progress=25,
+                    stage="Building PDF",
+                ) as loader:
+                    pdf_out = generate_paper_form_guide_pdf(
+                        form_title=guide_title,
+                        service_name=service_name,
+                        filled_boxes=edited_entries,
+                        office_use_boxes=office_boxes,
+                        tips=tips,
+                    )
+                    st.session_state["paper_guide_pdf_bytes"] = pdf_out
+                    _open_pdf_preview_with_loader(
+                        pdf_bytes=pdf_out,
+                        file_name=guide_fname,
+                        title=f"{guide_title} — Personalized Guide",
+                        subtitle="Copy these verified entries onto the official paper form using a black or blue pen.",
+                        loader=loader,
+                    )
+
+            if st.session_state.get("paper_guide_pdf_bytes"):
+                pg_fname = f"servelanka_{service_name.lower().replace(' ', '_')}_guide.pdf"
+                pg_b1, pg_b2 = st.columns(2, gap="small")
+                with pg_b1:
+                    if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_paper_guide_pdf"):
+                        _open_pdf_preview_with_loader(
+                            pdf_bytes=st.session_state["paper_guide_pdf_bytes"],
+                            file_name=pg_fname,
+                            title=f"{guide_data.get('form_title', 'Paper Form')} — Personalized Guide",
+                            subtitle="Copy these verified entries onto the official paper form using a black or blue pen.",
+                        )
+                with pg_b2:
+                    st.download_button(
+                        label="⬇ Download PDF",
+                        data=st.session_state["paper_guide_pdf_bytes"],
+                        file_name=pg_fname,
+                        mime="application/pdf",
+                        type="secondary",
+                        use_container_width=True,
+                        key="dl_paper_guide_pdf",
+                    )
+
+
 def _render_law_only_view(
     case_data: dict[str, Any],
     service_name: str,
@@ -700,36 +2099,18 @@ def _render_law_only_view(
     law_name, section_num = _parse_citation_parts(law_citation)
     show_boundary_diagram = _is_boundary_wall_rule(service_name, law_citation, law_summary)
 
+    ui_lang = _normalize_ui_lang(output_lang)
+
     # Top quiet Back link
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
     st.markdown('<span class="law-link-anchor-empty"></span>', unsafe_allow_html=True)
-    if st.button("‹ Back to services", type="secondary", key="law_top_back_btn"):
+    if st.button(_ui_t("back_to_services", ui_lang), type="secondary", key="law_top_back_btn"):
         _return_to_services()
         st.rerun()
 
-    # Left-aligned header + metadata strip
-    grounded_badge = (
-        '<span class="law-meta-dot"></span>'
-        '<span class="law-tag law-tag-ok">'
-        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
-        "Based on official regulations"
-        "</span>"
-        if is_grounded
-        else ""
-    )
-    law_meta_name = f"<span>{html.escape(law_name)}</span><span class='law-meta-dot'></span>" if law_citation else ""
+    # Clean left-aligned service title (no noisy metadata subtitle pills)
     st.markdown(
-        f"""
-        <div class="law-header">
-            <h1>{html.escape(str(service_name))}</h1>
-            <div class="law-meta">
-                <span class="law-tag">Legal guidance</span>
-                {law_meta_name}
-                <span>{html.escape(str(output_lang))}</span>
-                {grounded_badge}
-            </div>
-        </div>
-        """,
+        f'<div class="law-header"><h1>{html.escape(str(service_name))}</h1></div>',
         unsafe_allow_html=True,
     )
 
@@ -764,12 +2145,12 @@ def _render_law_only_view(
         no_box = ""
         if not_allowed:
             no_items = "".join(f"<li>{x_icon}<span>{html.escape(item)}</span></li>" for item in not_allowed)
-            no_title = "Not allowed on a boundary wall" if show_boundary_diagram else "Not allowed"
+            no_title = _ui_t("not_allowed_wall", ui_lang) if show_boundary_diagram else _ui_t("not_allowed", ui_lang)
             no_box = (
                 '<div class="law-list-box law-list-no">'
                 '<div class="law-list-title">'
                 '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"></line></svg>'
-                f"<span>{no_title}</span>"
+                f"<span>{html.escape(no_title)}</span>"
                 "</div>"
                 f"<ul>{no_items}</ul>"
                 "</div>"
@@ -781,7 +2162,7 @@ def _render_law_only_view(
                 '<div class="law-list-box law-list-yes">'
                 '<div class="law-list-title">'
                 '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="16 9.5 10.5 15 8 12.5"></polyline></svg>'
-                "<span>What you need to do</span>"
+                f'<span>{html.escape(_ui_t("what_to_do", ui_lang))}</span>'
                 "</div>"
                 f"<ul>{yes_items}</ul>"
                 "</div>"
@@ -789,7 +2170,7 @@ def _render_law_only_view(
         lists_html = f'<div class="law-lists">{no_box}{yes_box}</div>'
 
     explain_cls = "law-explain" if (answer_html or lists_html) else "law-explain law-explain-first"
-    explain_heading = '<div class="law-sub-heading">Full explanation</div>' if (answer_html or lists_html) else ""
+    explain_heading = f'<div class="law-sub-heading">{html.escape(_ui_t("full_explanation", ui_lang))}</div>' if (answer_html or lists_html) else ""
     explain_html = (
         f'<div class="{explain_cls}">{explain_heading}<p>{html.escape(law_summary)}</p></div>'
         if law_summary
@@ -797,21 +2178,21 @@ def _render_law_only_view(
     )
 
     citation_bar = (
-        f'<div class="law-citation-bar"><strong>Official Citation:</strong> {html.escape(law_citation)}</div>'
+        f'<div class="law-citation-bar"><strong>{html.escape(_ui_t("official_citation", ui_lang))}</strong> {html.escape(law_citation)}</div>'
         if law_citation
         else ""
     )
     confirm_note_text = (
-        "Confirm exact setback distances with your local authority before you start building."
+        _ui_t("confirm_wall_note", ui_lang)
         if show_boundary_diagram
-        else "Confirm any site-specific requirements with your relevant local authority before proceeding."
+        else _ui_t("confirm_gen_note", ui_lang)
     )
     citation_wrap = (
         '<div class="law-citation-wrap">'
         f"{citation_bar}"
         '<div class="law-note">'
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><line x1="12" y1="11" x2="12" y2="16"></line><line x1="12" y1="8" x2="12" y2="8"></line></svg>'
-        f"<span>{confirm_note_text}</span>"
+        f"<span>{html.escape(confirm_note_text)}</span>"
         "</div>"
         "</div>"
     )
@@ -819,7 +2200,7 @@ def _render_law_only_view(
     left_card_html = (
         '<div class="law-col">'
         '<section class="law-card law-card-fill">'
-        '<div class="law-card-heading">The rule in short</div>'
+        f'<div class="law-card-heading">{html.escape(_ui_t("rule_in_short", ui_lang))}</div>'
         f"{answer_html}"
         f"{lists_html}"
         f"{explain_html}"
@@ -830,25 +2211,25 @@ def _render_law_only_view(
 
     # Build Right Column HTML (At a glance + optional rule diagram)
     section_row = (
-        f'<div class="law-glance-row"><span class="law-glance-k">Section</span><span class="law-glance-v law-glance-v-mono">{html.escape(section_num)}</span></div>'
+        f'<div class="law-glance-row"><span class="law-glance-k">{html.escape(_ui_t("section_lbl", ui_lang))}</span><span class="law-glance-v law-glance-v-mono">{html.escape(section_num)}</span></div>'
         if section_num
         else ""
     )
     law_row = (
-        f'<div class="law-glance-row"><span class="law-glance-k">Law</span><span class="law-glance-v">{html.escape(law_name)}</span></div>'
+        f'<div class="law-glance-row"><span class="law-glance-k">{html.escape(_ui_t("law_lbl", ui_lang))}</span><span class="law-glance-v">{html.escape(law_name)}</span></div>'
         if law_citation
         else ""
     )
     glance_card_cls = "law-card" if show_boundary_diagram else "law-card law-card-fill"
     glance_card_html = (
         f'<section class="{glance_card_cls}">'
-        '<div class="law-card-heading">At a glance</div>'
-        '<div class="law-glance-row law-glance-row-first"><span class="law-glance-k">Type</span><span class="law-glance-v">Legal rule</span></div>'
+        f'<div class="law-card-heading">{html.escape(_ui_t("at_a_glance", ui_lang))}</div>'
+        f'<div class="law-glance-row law-glance-row-first"><span class="law-glance-k">{html.escape(_ui_t("type_lbl", ui_lang))}</span><span class="law-glance-v">{html.escape(_ui_t("legal_rule", ui_lang))}</span></div>'
         f"{law_row}"
         f"{section_row}"
-        '<div class="law-glance-row"><span class="law-glance-k">Application form</span><span class="law-glance-v law-glance-v-good">None needed</span></div>'
-        '<div class="law-glance-row"><span class="law-glance-k">Documents to bring</span><span class="law-glance-v law-glance-v-good">None needed</span></div>'
-        f'<div class="law-glance-row"><span class="law-glance-k">Reply language</span><span class="law-glance-v">{html.escape(str(output_lang))}</span></div>'
+        f'<div class="law-glance-row"><span class="law-glance-k">{html.escape(_ui_t("app_form_lbl", ui_lang))}</span><span class="law-glance-v law-glance-v-good">{html.escape(_ui_t("none_needed", ui_lang))}</span></div>'
+        f'<div class="law-glance-row"><span class="law-glance-k">{html.escape(_ui_t("docs_to_bring", ui_lang))}</span><span class="law-glance-v law-glance-v-good">{html.escape(_ui_t("none_needed", ui_lang))}</span></div>'
+        f'<div class="law-glance-row"><span class="law-glance-k">{html.escape(_ui_t("reply_lang_lbl", ui_lang))}</span><span class="law-glance-v">{html.escape(ui_lang)}</span></div>'
         "</section>"
     )
 
@@ -856,10 +2237,10 @@ def _render_law_only_view(
     if show_boundary_diagram:
         diagram_card_html = (
             '<section class="law-card law-card-fill">'
-            '<div class="law-card-heading">How the rule works</div>'
+            f'<div class="law-card-heading">{html.escape(_ui_t("how_rule_works", ui_lang))}</div>'
             '<div class="law-diagram-box">'
             f'<img src="{_BOUNDARY_WALL_DIAGRAM_DATA_URI}" alt="Diagram illustrating UDA Section 57(2) solid blind wall on property boundary with setback open space and rainwater draining onto your own land" style="width:100%;height:auto;display:block;" />'
-            '<div class="law-diagram-cap">Illustration of Section 57(2). Openings are only allowed on walls set back from the boundary.</div>'
+            f'<div class="law-diagram-cap">{html.escape(_ui_t("diagram_cap", ui_lang))}</div>'
             "</div>"
             "</section>"
         )
@@ -868,32 +2249,39 @@ def _render_law_only_view(
 
     st.markdown(f'<div class="law-grid">{left_card_html}{right_col_html}</div>', unsafe_allow_html=True)
 
+    # Official Authorities to Contact (with manual regional lookup)
+    _render_authorities_card(
+        service_kind=_infer_authorities_service_kind(case_data, service_name),
+        key_prefix="law_view",
+        ui_lang=ui_lang,
+    )
+
     # Other Services Row
     other_head_l, other_head_r = st.columns([3, 1], vertical_alignment="center")
     with other_head_l:
-        st.markdown('<div class="law-other-heading">Other services</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="law-other-heading">{html.escape(_ui_t("other_services", ui_lang))}</div>', unsafe_allow_html=True)
     with other_head_r:
         st.markdown('<span class="law-link-anchor-right"></span>', unsafe_allow_html=True)
-        if st.button("View all services", type="secondary", key="law_view_all_services"):
+        if st.button(_ui_t("view_all_services", ui_lang), type="secondary", key="law_view_all_services"):
             _return_to_services()
             st.rerun()
 
     other_services = [
         (
-            "Income certificate",
-            "Grama Niladhari steps and the proofs you need from the Divisional Secretariat",
+            _ui_t("svc_income_title", ui_lang),
+            "Grama Niladhari steps and proofs from the Divisional Secretariat" if ui_lang == "English" else _ui_t("step1_sub_gen", ui_lang),
             "I run a small shop and need an income certificate from the Divisional Secretariat.",
             "law_other_income",
         ),
         (
-            "Jackfruit tree felling",
-            "Permit rules, land documents and the official tree cutting form",
-            "Mage watte kos gas 4k kapanna ona geyak hadanna",
+            _ui_t("svc_tree_title", ui_lang),
+            "Permit rules, land documents and the official tree cutting form" if ui_lang == "English" else _ui_t("step1_sub_tree", ui_lang),
+            "I want to get a permit to cut jackfruit trees on my land to build a house.",
             "law_other_tree",
         ),
         (
-            "Vehicle transfer (MTA 6/8)",
-            "Buyer and seller checklist with pre-filled transfer forms",
+            _ui_t("svc_vehicle_title", ui_lang),
+            "Buyer and seller checklist with pre-filled transfer forms" if ui_lang == "English" else _ui_t("step1_sub_veh", ui_lang),
             "I just bought a used car and want to transfer ownership to my name.",
             "law_other_vehicle",
         ),
@@ -908,7 +2296,7 @@ def _render_law_only_view(
                     '<span class="law-link-anchor"></span>',
                     unsafe_allow_html=True,
                 )
-                if st.button("Prepare ›", type="secondary", key=o_key):
+                if st.button(_ui_t("prepare_btn", ui_lang), type="secondary", key=o_key):
                     _run_analysis(user_text=o_query)
 
 
@@ -925,11 +2313,142 @@ case_data: dict[str, Any] | None = st.session_state.get("case_data")
 # VIEW 1 — LANDING PAGE (shown when no active service/request is selected)
 # ==============================================================================
 if case_data is None:
+    _home_lang = _normalize_ui_lang(st.session_state.get("preferred_language", "Auto"))
+
+    # Full-Width Serve Lanka Top Header Banner (faded smoothly at the bottom into the light-blue wash)
+    _assets_dir = Path(__file__).parent / "assets"
+    _header_img_path = None
+    for _candidate_name in (
+        "welcome_header.png",
+        "welcome_header.jpg",
+        "welcome_footer.png",
+        "welcome_footer.jpg",
+    ):
+        _cand = _assets_dir / _candidate_name
+        if _cand.is_file():
+            _header_img_path = _cand
+            break
+
+    _header_img_html = ""
+    if _header_img_path is not None:
+        _ext = _header_img_path.suffix.lower().lstrip(".")
+        _mime = "image/jpeg" if _ext in ("jpg", "jpeg") else f"image/{_ext}"
+        _b64 = base64.b64encode(_header_img_path.read_bytes()).decode("ascii")
+        _header_img_html = (
+            '<div class="sl-header-img-banner">'
+            f'<img src="data:{_mime};base64,{_b64}" alt="Serve Lanka" />'
+            '</div>'
+        )
+
     st.markdown(
-        """
-        <div class="lifesg-hero">
-            <h1>Prepare your government visit without rejections</h1>
-        </div>
+        f"""
+        <style>
+        /* Full-page light civic sky-blue wash (Landing Page only, flowing smoothly from the top banner) */
+        .stApp,
+        [data-testid="stAppViewContainer"] {{
+            background:
+                radial-gradient(ellipse 72% 55% at 92% 18%, rgba(169, 211, 245, 0.50) 0%, rgba(198, 226, 249, 0.22) 48%, rgba(244, 249, 255, 0) 78%),
+                radial-gradient(ellipse 62% 48% at 14% 85%, rgba(255, 255, 255, 0.80) 0%, rgba(235, 245, 255, 0) 72%),
+                linear-gradient(180deg, #DDECF9 0%, #EAF3FC 48%, #F4F9FF 100%) !important;
+        }}
+        [data-testid="stMain"],
+        section.main {{
+            background: transparent !important;
+        }}
+        .micro-label {{
+            color: #436080 !important;
+        }}
+        .service-card-title {{
+            color: #16365D !important;
+        }}
+        div[data-testid="stVerticalBlockBorderWrapper"] {{
+            background-color: rgba(255, 255, 255, 0.94) !important;
+            border: 1px solid rgba(188, 214, 240, 0.88) !important;
+            box-shadow: 0 4px 16px rgba(24, 78, 142, 0.06) !important;
+            backdrop-filter: blur(6px);
+        }}
+        div[data-testid="stVerticalBlockBorderWrapper"]:hover {{
+            border-color: #92C2EE !important;
+            box-shadow: 0 6px 20px rgba(33, 136, 243, 0.12) !important;
+        }}
+        button[kind="secondary"] {{
+            background-color: #FFFFFF !important;
+            border-color: #CFE1F3 !important;
+            color: #1E3A5F !important;
+        }}
+        button[kind="secondary"]:hover {{
+            background-color: #EBF5FF !important;
+            border-color: #7CC0FA !important;
+            color: #1768BE !important;
+        }}
+        .sl-header-img-banner {{
+            width: 100%;
+            margin: 0 0 1rem 0;
+            border-radius: 14px;
+            overflow: hidden;
+            background: transparent !important;
+            line-height: 0;
+            -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 76%, rgba(0, 0, 0, 0.5) 90%, transparent 100%);
+            mask-image: linear-gradient(to bottom, #000 0%, #000 76%, rgba(0, 0, 0, 0.5) 90%, transparent 100%);
+        }}
+        .sl-header-img-banner img {{
+            width: 100%;
+            height: auto;
+            display: block;
+            object-fit: cover;
+        }}
+        .sl-bottom-tagline {{
+            margin-top: 1.15rem !important;
+            margin-bottom: 0.25rem !important;
+            padding: 1rem 1.5rem !important;
+        }}
+        .sl-bottom-tagline h1 {{
+            font-size: clamp(1.25rem, 1rem + 0.95vw, 1.68rem) !important;
+            line-height: 1.3 !important;
+            max-width: 48rem !important;
+        }}
+        @media (min-width: 900px) {{
+            html, body,
+            [data-testid="stAppViewContainer"],
+            [data-testid="stMain"],
+            section.main {{
+                overflow-x: hidden !important;
+                min-height: 100vh !important;
+            }}
+            .block-container {{
+                padding-top: clamp(205px, 30vh, 290px) !important;
+                padding-bottom: 1.25rem !important;
+                position: relative !important;
+                z-index: 20 !important;
+            }}
+            div[data-testid="stVerticalBlockBorderWrapper"] {{
+                padding: 0.9rem 1.15rem !important;
+            }}
+            .sl-header-img-banner {{
+                position: fixed !important;
+                left: 0 !important;
+                right: 0 !important;
+                top: 0 !important;
+                width: 100vw !important;
+                height: clamp(220px, 32vh, 305px) !important;
+                margin: 0 !important;
+                border: none !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
+                pointer-events: none !important;
+                z-index: 10 !important;
+                -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 70%, rgba(0, 0, 0, 0.52) 86%, transparent 100%) !important;
+                mask-image: linear-gradient(to bottom, #000 0%, #000 70%, rgba(0, 0, 0, 0.52) 86%, transparent 100%) !important;
+            }}
+            .sl-header-img-banner img {{
+                width: 100% !important;
+                height: 100% !important;
+                object-fit: cover !important;
+                object-position: center 46% !important;
+            }}
+        }}
+        </style>
+        {_header_img_html}
         """,
         unsafe_allow_html=True,
     )
@@ -938,12 +2457,12 @@ if case_data is None:
     ask_col, svc_col = st.columns([1.05, 1.0], gap="large")
 
     with ask_col:
-        st.markdown('<div class="micro-label">Ask a Question or Speak</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="micro-label">{html.escape(_ui_t("ask_or_speak", _home_lang))}</div>', unsafe_allow_html=True)
         with st.container(border=True):
-            lang_lbl_col, lang_btn_col, _tail = st.columns([0.9, 0.85, 1.45], gap="small", vertical_alignment="center")
+            lang_lbl_col, lang_btn_col, _tail = st.columns([0.95, 0.85, 1.4], gap="small", vertical_alignment="center")
             with lang_lbl_col:
                 st.markdown(
-                    '<div class="micro-label" style="margin:0;padding:0;line-height:2.1rem;white-space:nowrap;">Reply Language</div>',
+                    f'<div class="micro-label" style="margin:0;padding:0;line-height:2.1rem;white-space:nowrap;">{html.escape(_ui_t("reply_language", _home_lang))}</div>',
                     unsafe_allow_html=True,
                 )
             with lang_btn_col:
@@ -955,7 +2474,10 @@ if case_data is None:
                             st.session_state["preferred_language"] = lang_opt
                             st.rerun()
 
-            ask_event = _UNIFIED_ASK_COMPONENT(key="unified_ask_bar")
+            ask_event = _UNIFIED_ASK_COMPONENT(
+                key="unified_ask_bar",
+                data={"placeholder": _ui_t("ask_placeholder", _home_lang)},
+            )
             ask_payload = (
                 ask_event.get("ask_payload")
                 if hasattr(ask_event, "get")
@@ -976,112 +2498,53 @@ if case_data is None:
                             )
 
     with svc_col:
-        st.markdown('<div class="micro-label">Popular Citizen Services</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="micro-label">{html.escape(_ui_t("popular_services", _home_lang))}</div>', unsafe_allow_html=True)
 
         row1_c1, row1_c2 = st.columns(2, gap="medium")
         with row1_c1:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Boundary Wall Rule</div>',
+                    f'<div class="service-card-title" style="margin-bottom:0.65rem;">{html.escape(_ui_t("svc_boundary_title", _home_lang))}</div>',
                     unsafe_allow_html=True,
                 )
-                if st.button("Check Boundary Rule →", type="secondary", use_container_width=True, key="card_uda"):
+                if st.button(_ui_t("svc_boundary_btn", _home_lang), type="secondary", use_container_width=True, key="card_uda"):
                     _run_analysis(user_text="Can I build a boundary wall with windows facing my neighbor?")
         with row1_c2:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Income Certificate</div>',
+                    f'<div class="service-card-title" style="margin-bottom:0.65rem;">{html.escape(_ui_t("svc_income_title", _home_lang))}</div>',
                     unsafe_allow_html=True,
                 )
-                if st.button("Prepare Income Cert →", type="secondary", use_container_width=True, key="card_income"):
+                if st.button(_ui_t("svc_income_btn", _home_lang), type="secondary", use_container_width=True, key="card_income"):
                     _run_analysis(user_text="I run a small shop and need an income certificate from the Divisional Secretariat.")
 
         row2_c1, row2_c2 = st.columns(2, gap="medium")
         with row2_c1:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Jackfruit Tree Felling</div>',
+                    f'<div class="service-card-title" style="margin-bottom:0.65rem;">{html.escape(_ui_t("svc_tree_title", _home_lang))}</div>',
                     unsafe_allow_html=True,
                 )
-                if st.button("Prepare Tree Permit →", type="secondary", use_container_width=True, key="card_tree"):
-                    _run_analysis(user_text="Mage watte kos gas 4k kapanna ona geyak hadanna")
+                if st.button(_ui_t("svc_tree_btn", _home_lang), type="secondary", use_container_width=True, key="card_tree"):
+                    _run_analysis(user_text="I want to get a permit to cut jackfruit trees on my land to build a house.")
         with row2_c2:
             with st.container(border=True):
                 st.markdown(
-                    '<div class="service-card-title" style="margin-bottom:0.65rem;">Vehicle Transfer (MTA 6/8)</div>',
+                    f'<div class="service-card-title" style="margin-bottom:0.65rem;">{html.escape(_ui_t("svc_vehicle_title", _home_lang))}</div>',
                     unsafe_allow_html=True,
                 )
-                if st.button("Prepare Vehicle Transfer →", type="secondary", use_container_width=True, key="card_vehicle"):
+                if st.button(_ui_t("svc_vehicle_btn", _home_lang), type="secondary", use_container_width=True, key="card_vehicle"):
                     _run_analysis(user_text="I just bought a used car and want to transfer ownership to my name.")
 
-    # Full-Width Graphical Footer Image (Landing Page)
-    _assets_dir = Path(__file__).parent / "assets"
-    _footer_img_path = None
-    for _candidate_name in ("welcome_footer.png", "welcome_footer.jpg", "welcome_footer.jpeg", "welcome_footer.webp"):
-        _cand = _assets_dir / _candidate_name
-        if _cand.is_file():
-            _footer_img_path = _cand
-            break
-    if _footer_img_path is None and _assets_dir.is_dir():
-        _chatgpt_imgs = sorted(_assets_dir.glob("ChatGPT Image*.png"), reverse=True)
-        if _chatgpt_imgs:
-            _footer_img_path = _chatgpt_imgs[0]
-
-    if _footer_img_path is not None:
-        _ext = _footer_img_path.suffix.lower().lstrip(".")
-        _mime = "image/jpeg" if _ext in ("jpg", "jpeg") else f"image/{_ext}"
-        _b64 = base64.b64encode(_footer_img_path.read_bytes()).decode("ascii")
-        st.markdown(
-            f"""
-            <style>
-            @media (min-width: 900px) {{
-                html, body,
-                [data-testid="stAppViewContainer"],
-                [data-testid="stMain"],
-                section.main {{
-                    overflow: hidden !important;
-                    height: 100vh !important;
-                    max-height: 100vh !important;
-                }}
-                .block-container {{
-                    padding-top: 0.75rem !important;
-                    padding-bottom: 0 !important;
-                }}
-                .lifesg-hero {{
-                    padding: 1.1rem 1.5rem !important;
-                    margin-top: 0.25rem !important;
-                    margin-bottom: 0.9rem !important;
-                }}
-                div[data-testid="stVerticalBlockBorderWrapper"] {{
-                    padding: 0.9rem 1.15rem !important;
-                }}
-                .sl-footer-img-banner {{
-                    position: fixed !important;
-                    left: 0 !important;
-                    right: 0 !important;
-                    bottom: 0 !important;
-                    width: 100vw !important;
-                    height: clamp(245px, 38vh, 360px) !important;
-                    margin: 0 !important;
-                    border: none !important;
-                    border-radius: 0 !important;
-                    box-shadow: none !important;
-                    z-index: 10 !important;
-                }}
-                .sl-footer-img-banner img {{
-                    width: 100% !important;
-                    height: 100% !important;
-                    object-fit: cover !important;
-                    object-position: center 15% !important;
-                }}
-            }}
-            </style>
-            <div class="sl-footer-img-banner">
-                <img src="data:{_mime};base64,{_b64}" alt="Welcome to SahanaGov" />
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    # Swapped Bottom Tagline Card (translated for Sinhala / Tamil / English)
+    st.markdown(
+        f"""
+        <div class="lifesg-hero sl-bottom-tagline">
+            <h1>{html.escape(_ui_t("hero_tagline", _home_lang))}</h1>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ==============================================================================
@@ -1092,7 +2555,7 @@ else:
     form_type = case_data.get("form_type", "none")
     service_name = case_data.get("service_name", "Government Service")
     detected_lang = case_data.get("detected_language", "English")
-    output_lang = (
+    output_lang = _normalize_ui_lang(
         detected_lang
         if st.session_state.get("preferred_language", "Auto") == "Auto"
         else st.session_state["preferred_language"]
@@ -1119,40 +2582,16 @@ else:
         is_tree_service = _is_tree_felling_service(case_data, service_name)
         is_vehicle_service = (not is_tree_service) and _is_vehicle_transfer_service(case_data, service_name)
 
-        # Unified Left-Aligned Header (matches Boundary Wall v2)
+        # Clean Left-Aligned Header (no subtitle metadata pills)
         st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
         st.markdown('<span class="law-link-anchor-empty"></span>', unsafe_allow_html=True)
-        if st.button("‹ Back to services", type="secondary", key="top_back_btn"):
+        if st.button(_ui_t("back_to_services", output_lang), type="secondary", key="top_back_btn"):
             _return_to_services()
             st.rerun()
 
-        grounded_badge = (
-            '<span class="law-meta-dot"></span>'
-            '<span class="law-tag law-tag-ok">'
-            '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
-            "Based on official regulations"
-            "</span>"
-            if is_grounded
-            else ""
-        )
-        auth_html = f"<span>{html.escape(authority_label)}</span><span class='law-meta-dot'></span>" if authority_label else ""
-        if is_tree_service:
-            form_code_html = '<span class="ws-tag-mono">KTN/ADM/FORM-11</span><span class="law-meta-dot"></span>'
-        elif is_vehicle_service:
-            form_code_html = '<span class="ws-tag-mono">MTA 6 &amp; MTA 8</span><span class="law-meta-dot"></span>'
-        else:
-            form_code_html = ""
+        is_paper_only = form_type == "paper_only"
         st.markdown(
-            f'<div class="law-header">'
-            f'<h1>{html.escape(str(service_name))}</h1>'
-            f'<div class="law-meta">'
-            f'<span class="law-tag">3-step preparation guide</span>'
-            f'{auth_html}'
-            f'{form_code_html}'
-            f'<span>{html.escape(str(output_lang))}</span>'
-            f'{grounded_badge}'
-            f'</div>'
-            f'</div>',
+            f'<div class="law-header"><h1>{html.escape(str(service_name))}</h1></div>',
             unsafe_allow_html=True,
         )
 
@@ -1174,36 +2613,41 @@ else:
             )
 
         if is_tree_service:
-            step1_sub = "Offices, penalties & documents"
-            step2_sub = "Private on-device check"
+            step1_sub = _ui_t("step1_sub_tree", output_lang)
+            step2_sub = _ui_t("step2_sub_gen", output_lang)
         elif is_vehicle_service:
-            step1_sub = "Deadlines, offices & documents"
-            step2_sub = "Check CR book, licence & NICs"
+            step1_sub = _ui_t("step1_sub_veh", output_lang)
+            step2_sub = _ui_t("step2_sub_veh", output_lang)
         else:
-            step1_sub = "Offices, timeline & documents"
-            step2_sub = "Private on-device check"
+            step1_sub = _ui_t("step1_sub_gen", output_lang)
+            step2_sub = _ui_t("step2_sub_gen", output_lang)
 
-        step3_title = "Blank form guide" if form_type == "paper_only" else "Download form"
-        if form_type == "paper_only":
-            step3_sub = "Box-by-box paper helper"
-        elif is_tree_service:
-            step3_sub = "Pre-filled KTN/ADM/FORM-11 PDF"
-        elif is_vehicle_service:
-            step3_sub = "Pre-filled MTA 6 & MTA 8 PDF"
+        if is_paper_only:
+            step_cards = [
+                (_ui_t("step1_title", output_lang), step1_sub),
+                (_ui_t("step2_title", output_lang), step2_sub),
+            ]
+            max_step = 2
         else:
-            step3_sub = "Auto-filled print-ready PDF"
+            if is_tree_service:
+                step3_sub = "KTN/ADM/FORM-11 PDF"
+            elif is_vehicle_service:
+                step3_sub = "MTA 6 & MTA 8 PDF"
+            else:
+                step3_sub = "Print-ready PDF"
+            step_cards = [
+                (_ui_t("step1_title", output_lang), step1_sub),
+                (_ui_t("step2_title", output_lang), step2_sub),
+                (_ui_t("step3_title", output_lang), step3_sub),
+            ]
+            max_step = 3
 
-        step_cards = [
-            ("1 · Rules & checklist", step1_sub),
-            ("2 · Verify documents", step2_sub),
-            (f"3 · {step3_title}", step3_sub),
-        ]
         current_step = int(st.session_state.get("active_step", 1))
-        if current_step not in (1, 2, 3):
+        if current_step < 1 or current_step > max_step:
             current_step = 1
 
-        # Clickable Guided 3-Step Bar
-        s_cols = st.columns(3, gap="small")
+        # Clickable Guided Step Bar (2 steps for counter-only paper services, 3 steps for official PDF services)
+        s_cols = st.columns(len(step_cards), gap="small")
         for idx, (s_title, s_sub) in enumerate(step_cards, start=1):
             is_active = current_step == idx
             anchor_cls = "ws-step-anchor-active" if is_active else "ws-step-anchor-idle"
@@ -1244,7 +2688,7 @@ else:
                         '<div class="ws-time-strip">'
                         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>'
                         '<div>'
-                        '<div class="ws-time-k">Citizen Charter estimated time</div>'
+                        f'<div class="ws-time-k">{html.escape(_ui_t("charter_time", output_lang))}</div>'
                         f'<div class="ws-time-v">{html.escape(estimated_time)}</div>'
                         '</div>'
                         '</div>'
@@ -1253,7 +2697,7 @@ else:
                     )
                     office_card_html = (
                         '<section class="law-card">'
-                        f'<div class="ws-card-head"><h2>Where to go (in order)</h2>{stops_badge}</div>'
+                        f'<div class="ws-card-head"><h2>{html.escape(_ui_t("where_to_go", output_lang))}</h2>{stops_badge}</div>'
                         f'<div class="ws-timeline">{"".join(timeline_items_html)}</div>'
                         f'{time_html}'
                         '</section>'
@@ -1264,7 +2708,7 @@ else:
                     law_summary = str(case_data.get("law_summary") or "").strip()
                     law_citation = str(case_data.get("law_citation") or "").strip()
                     cite_html = (
-                        f'<div class="law-citation-bar"><strong>Official Citation:</strong> {html.escape(law_citation)}</div>'
+                        f'<div class="law-citation-bar"><strong>{html.escape(_ui_t("official_citation", output_lang))}</strong> {html.escape(law_citation)}</div>'
                         if law_citation
                         else ""
                     )
@@ -1275,18 +2719,18 @@ else:
                         )
                         rules_card_html = (
                             '<section class="law-card">'
-                            '<div class="ws-card-head"><h2>Legal rules &amp; penalties</h2><span class="ws-badge-warn">Protected tree</span></div>'
+                            f'<div class="ws-card-head"><h2>{html.escape(_ui_t("legal_penalties", output_lang))}</h2><span class="ws-badge-warn">{html.escape(_ui_t("protected_tree", output_lang))}</span></div>'
                             '<div class="ws-warn-banner">'
                             '<div class="ws-warn-title">'
                             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>'
-                            '<span>Do not cut before receiving a Divisional Secretary permit</span>'
+                            f'<span>{html.escape(_ui_t("tree_warn_title", output_lang))}</span>'
                             '</div>'
                             f'<p class="ws-warn-desc">{warn_desc}</p>'
                             '</div>'
                             '<div class="ws-penalty-grid">'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Statutory fine</div><div class="ws-pen-v">Rs. 5,000 – 50,000</div></div>'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Imprisonment</div><div class="ws-pen-v">6 months – 1 year</div></div>'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Unpermitted logs</div><div class="ws-pen-v">Forfeited to State</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("stat_fine", output_lang))}</div><div class="ws-pen-v">Rs. 5,000 – 50,000</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("imprisonment", output_lang))}</div><div class="ws-pen-v">6 months – 1 year</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("unpermitted_logs", output_lang))}</div><div class="ws-pen-v">Forfeited to State</div></div>'
                             '</div>'
                             f'{cite_html}'
                             '</section>'
@@ -1298,22 +2742,22 @@ else:
                         )
                         rules_card_html = (
                             '<section class="law-card">'
-                            '<div class="ws-card-head"><h2>Transfer deadline &amp; rules</h2><span class="ws-badge-warn">14-day limit</span></div>'
+                            f'<div class="ws-card-head"><h2>{html.escape(_ui_t("transfer_rules", output_lang))}</h2><span class="ws-badge-warn">{html.escape(_ui_t("limit_14_days", output_lang))}</span></div>'
                             '<div class="ws-warn-banner">'
                             '<div class="ws-warn-title">'
                             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>'
-                            '<span>Submit within 14 days of purchase to avoid daily late fees</span>'
+                            f'<span>{html.escape(_ui_t("veh_warn_title", output_lang))}</span>'
                             '</div>'
                             f'<p class="ws-warn-desc">{warn_desc}</p>'
                             '</div>'
                             '<div class="ws-penalty-grid">'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Transfer deadline</div><div class="ws-pen-v">14 days</div></div>'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Late penalty</div><div class="ws-pen-v">Rs. 100 / day</div></div>'
-                            '<div class="ws-pen-box"><div class="ws-pen-k">Official forms</div><div class="ws-pen-v">MTA 6 &amp; MTA 8</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("transfer_deadline", output_lang))}</div><div class="ws-pen-v">14 days</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("late_penalty", output_lang))}</div><div class="ws-pen-v">Rs. 100 / day</div></div>'
+                            f'<div class="ws-pen-box"><div class="ws-pen-k">{html.escape(_ui_t("official_forms", output_lang))}</div><div class="ws-pen-v">MTA 6 &amp; MTA 8</div></div>'
                             '</div>'
                             '<div class="ws-speed-grid">'
-                            '<div class="ws-speed-box"><div class="ws-speed-t">One-Day Service</div><div class="ws-speed-d">Submit directly at DMT for same-day registration transfer.</div></div>'
-                            '<div class="ws-speed-box"><div class="ws-speed-t">Normal Service</div><div class="ws-speed-d">Submit via DMT or your local Divisional Secretariat.</div></div>'
+                            f'<div class="ws-speed-box"><div class="ws-speed-t">{html.escape(_ui_t("one_day_service", output_lang))}</div><div class="ws-speed-d">{html.escape(_ui_t("one_day_desc", output_lang))}</div></div>'
+                            f'<div class="ws-speed-box"><div class="ws-speed-t">{html.escape(_ui_t("normal_service", output_lang))}</div><div class="ws-speed-d">{html.escape(_ui_t("normal_desc", output_lang))}</div></div>'
                             '</div>'
                             f'{cite_html}'
                             '</section>'
@@ -1322,7 +2766,7 @@ else:
                         summary_html = f'<p class="ws-rule-p">{html.escape(law_summary)}</p>' if law_summary else ""
                         rules_card_html = (
                             '<section class="law-card">'
-                            '<div class="ws-card-head"><h2>Rules to know</h2></div>'
+                            f'<div class="ws-card-head"><h2>{html.escape(_ui_t("rules_to_know", output_lang))}</h2></div>'
                             f'{summary_html}'
                             f'{cite_html}'
                             '</section>'
@@ -1371,7 +2815,7 @@ else:
                     )
                     st.markdown(
                         '<span class="ws-checklist-anchor"></span>'
-                        f'<div class="ws-card-head"><h2>Documents to bring</h2>{count_badge}</div>'
+                        f'<div class="ws-card-head"><h2>{html.escape(_ui_t("docs_to_bring", output_lang))}</h2>{count_badge}</div>'
                         f'{readiness_html}',
                         unsafe_allow_html=True,
                     )
@@ -1388,36 +2832,6 @@ else:
                                     unsafe_allow_html=True,
                                 )
 
-                        if is_tree_service:
-                            st.markdown(
-                                '<div class="ws-reasons-box">'
-                                '<div class="ws-reasons-k">Accepted felling reasons (Form KTN/ADM/FORM-11)</div>'
-                                '<div class="ws-reasons-chips">'
-                                '<span class="ws-reason-chip">House construction</span>'
-                                '<span class="ws-reason-chip">Hazardous / dangerous</span>'
-                                '<span class="ws-reason-chip">Naturally dead</span>'
-                                '<span class="ws-reason-chip">Non-yielding</span>'
-                                '<span class="ws-reason-chip">CEB notice</span>'
-                                '<span class="ws-reason-chip">Court order</span>'
-                                '</div>'
-                                '</div>',
-                                unsafe_allow_html=True,
-                            )
-                        elif is_vehicle_service:
-                            st.markdown(
-                                '<div class="ws-party-box">'
-                                '<div>'
-                                '<div class="ws-party-k">Seller (MTA 6) provides</div>'
-                                '<div class="ws-party-v">Original CR Book, valid Revenue Licence, NIC copy &amp; signed MTA 6</div>'
-                                '</div>'
-                                '<div>'
-                                '<div class="ws-party-k">Buyer (MTA 8) provides</div>'
-                                '<div class="ws-party-v">NIC copy, TIN confirmation, passport photos (if required) &amp; signed MTA 8</div>'
-                                '</div>'
-                                '</div>',
-                                unsafe_allow_html=True,
-                            )
-
                         with st.expander("Copy WhatsApp-ready checklist"):
                             st.code(
                                 _build_whatsapp_checklist_text(case_data, st.session_state["checked_docs"]),
@@ -1426,9 +2840,17 @@ else:
                     else:
                         st.info("No supporting documents required for this step.")
 
-                    if st.button("Next: Verify your documents ›", type="primary", use_container_width=True, key="go_step_2"):
+                    if st.button(_ui_t("next_verify_docs", output_lang), type="primary", use_container_width=True, key="go_step_2"):
                         st.session_state["active_step"] = 2
                         st.rerun()
+
+            # Official Authorities to Contact (with manual regional lookup)
+            st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+            _render_authorities_card(
+                service_kind=_infer_authorities_service_kind(case_data, service_name),
+                key_prefix="step1_ws",
+                ui_lang=output_lang,
+            )
 
         # ----------------------------------------------------------------------
         # STEP 2: Verify Your Documents (Merged 1-Click Flow + Optional Preview)
@@ -1439,26 +2861,33 @@ else:
                     '<div class="ws-step-header">'
                     '<div class="ws-step-badge">2</div>'
                     '<div>'
-                    '<div class="ws-step-title">Verify supporting documents</div>'
-                    '<div class="ws-step-sub">Optional private check before visiting the counter</div>'
+                    f'<div class="ws-step-title">{html.escape(_ui_t("verify_docs_title", output_lang))}</div>'
+                    f'<div class="ws-step-sub">{html.escape(_ui_t("verify_docs_sub", output_lang))}</div>'
                     '</div>'
                     '</div>'
                     '<div class="ws-privacy-box">'
                     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>'
-                    '<div><strong>Private by design:</strong> Your NIC, phone, and account numbers are blacked out on your device before documents are checked.</div>'
+                    f'<div>{_ui_t("privacy_notice", output_lang)}</div>'
                     '</div>',
                     unsafe_allow_html=True,
                 )
 
                 MAX_VERIFY_FILES = 5
                 uploaded_docs = st.file_uploader(
-                    f"Upload up to {MAX_VERIFY_FILES} supporting documents (JPG, PNG, or PDF)",
+                    f"Upload up to {MAX_VERIFY_FILES} supporting documents (JPG, PNG, or PDF · Max {MAX_UPLOAD_MB} MB per file)",
                     type=["jpg", "jpeg", "png", "pdf"],
                     accept_multiple_files=True,
                     key="doc_uploader",
                 )
 
-                selected_files = list(uploaded_docs or [])
+                raw_selected = list(uploaded_docs or [])
+                oversized_docs = [f.name for f in raw_selected if len(f.getvalue()) > MAX_UPLOAD_BYTES]
+                if oversized_docs:
+                    st.error(
+                        f"File size exceeds the {MAX_UPLOAD_MB} MB limit and was skipped: "
+                        + ", ".join(oversized_docs)
+                    )
+                selected_files = [f for f in raw_selected if len(f.getvalue()) <= MAX_UPLOAD_BYTES]
                 if len(selected_files) > MAX_VERIFY_FILES:
                     st.warning(
                         f"You selected {len(selected_files)} files. Only the first **{MAX_VERIFY_FILES}** files will be checked at once."
@@ -1490,16 +2919,39 @@ else:
                         use_container_width=True,
                         key="verify_one_click_btn",
                     ):
-                        with st.status("Protecting personal details & checking documents...", expanded=True) as v_status:
-                            try:
+                        try:
+                            n_files = len(selected_files)
+                            with _FrostedLoader(
+                                title="Protecting & verifying documents",
+                                step_text="Preparing local privacy redaction on your device...",
+                                icon="verify",
+                                footnote="Personal IDs are blacked out locally before AI inspection",
+                                progress=8,
+                                stage=f"Masking 0 of {n_files}",
+                            ) as loader:
                                 masked_batch: list[dict[str, Any]] = []
                                 for f_idx, up_file in enumerate(selected_files):
                                     p_idx = page_choices.get(f_idx, 0)
-                                    st.write(f"Blacking out sensitive IDs on `{up_file.name}` (Page {p_idx + 1}) on your device...")
-                                    redacted_bytes, detected_pii = redact_pii_locally(
-                                        up_file.getvalue(),
-                                        filename=up_file.name,
-                                        page_index=p_idx,
+                                    mask_start = 8 + int(round((f_idx / max(1, n_files)) * 36))
+                                    mask_end = 8 + int(round(((f_idx + 1) / max(1, n_files)) * 36)) - 2
+                                    raw_file_bytes = up_file.getvalue()
+                                    raw_file_name = up_file.name
+                                    redacted_bytes, detected_pii = _run_with_live_progress(
+                                        lambda rb=raw_file_bytes, fn=raw_file_name, pi=p_idx: redact_pii_locally(
+                                            rb,
+                                            filename=fn,
+                                            page_index=pi,
+                                        ),
+                                        loader=loader,
+                                        start_pct=mask_start,
+                                        cap_pct=max(mask_start + 4, mask_end),
+                                        stages=[
+                                            (
+                                                mask_start,
+                                                f"Masking file {f_idx + 1} of {n_files}",
+                                                f"Blacking out sensitive IDs on {raw_file_name} (Page {p_idx + 1}) on your device...",
+                                            )
+                                        ],
                                     )
                                     for nic in detected_pii.get("nics", []):
                                         if nic not in st.session_state["local_pii_ram"]["nics"]:
@@ -1528,6 +2980,9 @@ else:
                                     masked_batch.append(
                                         {
                                             "source": f"{up_file.name} (Page {p_idx + 1})",
+                                            "filename": up_file.name,
+                                            "doc_nics": doc_nics,
+                                            "doc_names": doc_names,
                                             "redacted_bytes": redacted_bytes,
                                             "redacted_count": detected_pii.get("redacted_count", 0),
                                             "sent_to_ai": False,
@@ -1535,7 +2990,12 @@ else:
                                     )
 
                                 st.session_state["pending_redacted_docs"] = masked_batch
-                                st.write(f"Checking {len(masked_batch)} redacted document(s) in parallel...")
+                                loader.update(
+                                    f"Checking stamps, dates & details across {len(masked_batch)} redacted document(s)...",
+                                    title="Verifying your documents",
+                                    progress=48,
+                                    stage=f"Verified 0 of {n_files}",
+                                )
 
                                 def _verify_one(doc_item: dict[str, Any]) -> dict[str, Any]:
                                     res = verify_redacted_document(
@@ -1547,14 +3007,97 @@ else:
                                     res["source_file"] = doc_item["source"]
                                     return res
 
+                                batch_verified_slots: list[dict[str, Any] | None] = [None] * len(masked_batch)
+                                completed_cnt = 0
+                                live_pct = 48.0
                                 with ThreadPoolExecutor(max_workers=min(5, max(1, len(masked_batch)))) as pool:
-                                    batch_verified = list(pool.map(_verify_one, masked_batch))
+                                    fut_to_idx = {
+                                        pool.submit(_verify_one, doc_item): i
+                                        for i, doc_item in enumerate(masked_batch)
+                                    }
+                                    pending_futs = set(fut_to_idx.keys())
+                                    while pending_futs:
+                                        done_now = [f for f in pending_futs if f.done()]
+                                        if done_now:
+                                            for fut in done_now:
+                                                pending_futs.remove(fut)
+                                                idx_done = fut_to_idx[fut]
+                                                batch_verified_slots[idx_done] = fut.result()
+                                                completed_cnt += 1
+                                            target_floor = 48.0 + (completed_cnt / max(1, n_files)) * 46.0
+                                            live_pct = max(live_pct, target_floor)
+                                            loader.update(
+                                                f"Verified {completed_cnt} of {n_files} document(s)...",
+                                                title="Verifying your documents",
+                                                progress=int(round(min(94.0, live_pct))),
+                                                stage=f"Verified {completed_cnt} of {n_files}",
+                                            )
+                                        else:
+                                            time.sleep(0.26)
+                                            cap_for_phase = 48.0 + ((completed_cnt + 0.85) / max(1, n_files)) * 44.0
+                                            cap_for_phase = min(93.0, cap_for_phase)
+                                            if live_pct < cap_for_phase:
+                                                live_pct = min(cap_for_phase, live_pct + max(1.2, (cap_for_phase - live_pct) * 0.16))
+                                                loader.update(
+                                                    f"Checking stamps, dates & details ({completed_cnt} of {n_files} finished)...",
+                                                    title="Verifying your documents",
+                                                    progress=int(round(live_pct)),
+                                                    stage=f"Verifying {min(n_files, completed_cnt + 1)} of {n_files}",
+                                                )
+                                batch_verified = [r for r in batch_verified_slots if r is not None]
+
+                                loader.update(
+                                    "Applying verified details to your form...",
+                                    progress=98,
+                                    stage="Finalizing",
+                                )
 
                                 for item, verification in zip(masked_batch, batch_verified):
+                                    doc_type_low = str(verification.get("document_type", "")).lower()
+                                    fname_item_low = str(item.get("filename", "")).lower()
+                                    role_hint = f"{fname_item_low} {doc_type_low}"
+                                    is_seller_doc = any(
+                                        k in role_hint
+                                        for k in ("certificate of registration", "cr book", "log book", "seller", "transferor", "revenue licence", "revenue license")
+                                    ) or ("cr" in re.findall(r"[a-z]+", role_hint))
+                                    is_buyer_doc = (not is_seller_doc) and any(
+                                        k in role_hint
+                                        for k in ("buyer", "transferee", "national identity", "identity card", "nic")
+                                    )
+
+                                    item_nics = item.get("doc_nics") or []
+                                    item_names = item.get("doc_names") or []
+                                    if is_seller_doc:
+                                        if item_nics and not st.session_state["local_pii_ram"].get("transferor_nic"):
+                                            st.session_state["local_pii_ram"]["transferor_nic"] = item_nics[0]
+                                        if item_names and not st.session_state["local_pii_ram"].get("transferor_name"):
+                                            st.session_state["local_pii_ram"]["transferor_name"] = item_names[0]
+                                    elif is_buyer_doc:
+                                        if item_nics and not st.session_state["local_pii_ram"].get("transferee_nic"):
+                                            st.session_state["local_pii_ram"]["transferee_nic"] = item_nics[0]
+                                        if item_names and not st.session_state["local_pii_ram"].get("transferee_name"):
+                                            st.session_state["local_pii_ram"]["transferee_name"] = item_names[0]
+
                                     new_fields = verification.get("extracted_fields") or {}
                                     for fk, fv in new_fields.items():
-                                        if isinstance(fv, str) and fv.strip():
-                                            st.session_state["extracted_fields"][fk] = fv.strip()
+                                        if not (isinstance(fv, str) and fv.strip()):
+                                            continue
+                                        clean_val = fv.strip()
+                                        # Avoid letting a seller CR book overwrite the buyer's residential district/city
+                                        if is_seller_doc and fk in ("district", "city", "house_no", "street") and st.session_state["extracted_fields"].get(fk):
+                                            continue
+                                        st.session_state["extracted_fields"][fk] = clean_val
+                                    if is_buyer_doc and new_fields.get("district") and not st.session_state["extracted_fields"].get("transferee_district"):
+                                        st.session_state["extracted_fields"]["transferee_district"] = str(new_fields["district"]).strip()
+
+                                    det_lang = str(verification.get("detected_document_language") or "").strip()
+                                    if det_lang and det_lang not in st.session_state.setdefault("doc_detected_languages", []):
+                                        st.session_state["doc_detected_languages"].append(det_lang)
+                                    for lc_field in verification.get("low_confidence_fields") or []:
+                                        lc_clean = str(lc_field or "").strip()
+                                        if lc_clean and lc_clean not in st.session_state.setdefault("doc_low_confidence_fields", []):
+                                            st.session_state["doc_low_confidence_fields"].append(lc_clean)
+
                                     item["sent_to_ai"] = True
                                     if verification.get("is_valid"):
                                         _auto_tick_matching_doc(
@@ -1563,11 +3106,10 @@ else:
                                         )
 
                                 st.session_state["verified_docs"] = batch_verified
-                                v_status.update(label="Document check complete!", state="complete", expanded=False)
-                                st.rerun()
-                            except Exception as exc:
-                                v_status.update(label="Verification failed", state="error", expanded=True)
-                                st.error(f"Could not verify documents: {exc}")
+                                st.session_state["prefill_version"] = int(st.session_state.get("prefill_version", 0)) + 1
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Could not verify documents: {exc}")
 
             # Verification Results
             if st.session_state["verified_docs"]:
@@ -1575,22 +3117,40 @@ else:
                     passed_n = sum(1 for v in st.session_state["verified_docs"] if v.get("is_valid"))
                     total_n = len(st.session_state["verified_docs"])
                     st.markdown(
-                        f'<div class="ws-card-head"><h2>Verification results</h2>'
-                        f'<span class="ws-badge-blue">{passed_n} of {total_n} verified</span></div>',
+                        f'<div class="ws-card-head"><h2>{html.escape(_ui_t("verification_results", output_lang))}</h2>'
+                        f'<span class="ws-badge-blue">{passed_n} of {total_n}</span></div>',
                         unsafe_allow_html=True,
                     )
                     for idx, v in enumerate(st.session_state["verified_docs"], start=1):
                         doc_name = html.escape(str(v.get("document_type", "Document")))
                         src_label = html.escape(f" ({v['source_file']})") if v.get("source_file") else ""
                         summary_html = html.escape(str(v.get("summary", "")))
+                        det_lang = str(v.get("detected_document_language") or "").strip()
+                        lc_list = [str(f).replace("_", " ") for f in (v.get("low_confidence_fields") or []) if str(f).strip()]
+                        lang_note_html = ""
+                        if det_lang and det_lang != "English":
+                            lc_hint = f" · Please double-check spelling of: {', '.join(lc_list)}" if lc_list else ""
+                            lang_note_html = (
+                                f'<div style="margin-top:6px;font-size:0.82rem;color:#06547B;">'
+                                f'<strong>{html.escape(det_lang)} document detected:</strong> '
+                                f'Transliterated into English for form filling{html.escape(lc_hint)}.'
+                                f'</div>'
+                            )
+                        elif lc_list:
+                            lang_note_html = (
+                                f'<div style="margin-top:6px;font-size:0.82rem;color:#744408;">'
+                                f'<strong>Review suggested:</strong> Please verify spelling of {", ".join(html.escape(x) for x in lc_list)} in Step 3.'
+                                f'</div>'
+                            )
                         if v.get("is_valid"):
                             st.markdown(
                                 f'<div class="ws-res-card ws-res-pass">'
                                 f'<div class="ws-res-head">'
                                 f'<span class="ws-res-name">{idx}. {doc_name}{src_label}</span>'
-                                f'<span class="ws-status-tag ws-status-pass">Verified</span>'
+                                f'<span class="ws-status-tag ws-status-pass">{html.escape(_ui_t("status_verified", output_lang))}</span>'
                                 f'</div>'
                                 f'<div>{summary_html}</div>'
+                                f'{lang_note_html}'
                                 f'</div>',
                                 unsafe_allow_html=True,
                             )
@@ -1602,10 +3162,11 @@ else:
                                 f'<div class="ws-res-card ws-res-fail">'
                                 f'<div class="ws-res-head">'
                                 f'<span class="ws-res-name">{idx}. {doc_name}{src_label}</span>'
-                                f'<span class="ws-status-tag ws-status-fail">Needs attention</span>'
+                                f'<span class="ws-status-tag ws-status-fail">{html.escape(_ui_t("status_attention", output_lang))}</span>'
                                 f'</div>'
                                 f'<div>{summary_html}</div>'
                                 f'{warn_ul}'
+                                f'{lang_note_html}'
                                 f'</div>',
                                 unsafe_allow_html=True,
                             )
@@ -1625,16 +3186,36 @@ else:
                                     use_container_width=True,
                                 )
 
-            next_step_btn_label = "Next: Blank form guide ›" if form_type == "paper_only" else "Next: Auto-fill official form ›"
-            nav_back_col, nav_next_col = st.columns([1, 2])
-            with nav_back_col:
-                if st.button("Back to rules", type="secondary", use_container_width=True, key="back_to_step_1"):
+            if is_paper_only:
+                if st.button(_ui_t("back_to_rules_chk", output_lang), type="secondary", use_container_width=True, key="back_to_step_1"):
                     st.session_state["active_step"] = 1
                     st.rerun()
-            with nav_next_col:
-                if st.button(next_step_btn_label, type="primary", use_container_width=True, key="go_step_3"):
-                    st.session_state["active_step"] = 3
+
+                # Demoted optional paper form helper (opened only if the citizen clicks the button)
+                helper_open = bool(st.session_state.get("show_paper_form_helper", False))
+                st.markdown(
+                    '<div class="ws-opt-helper-box">'
+                    f'<div class="ws-opt-helper-title">{html.escape(_ui_t("opt_form_title", output_lang))}</div>'
+                    f'<div class="ws-opt-helper-desc">{html.escape(_ui_t("opt_form_desc", output_lang))}</div>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+                toggle_lbl = _ui_t("opt_form_hide", output_lang) if helper_open else _ui_t("opt_form_open", output_lang)
+                if st.button(toggle_lbl, type="secondary", use_container_width=True, key="toggle_paper_helper_btn"):
+                    st.session_state["show_paper_form_helper"] = not helper_open
                     st.rerun()
+                if st.session_state.get("show_paper_form_helper", False):
+                    _render_optional_paper_form_helper(service_name=service_name, output_lang=output_lang)
+            else:
+                nav_back_col, nav_next_col = st.columns([1, 2])
+                with nav_back_col:
+                    if st.button(_ui_t("back_to_rules", output_lang), type="secondary", use_container_width=True, key="back_to_step_1"):
+                        st.session_state["active_step"] = 1
+                        st.rerun()
+                with nav_next_col:
+                    if st.button(_ui_t("next_autofill", output_lang), type="primary", use_container_width=True, key="go_step_3"):
+                        st.session_state["active_step"] = 3
+                        st.rerun()
 
         # ----------------------------------------------------------------------
         # STEP 3: Review & Download Official Form (or Blank Form Guide)
@@ -1656,8 +3237,10 @@ else:
 
                 official_form_path = get_official_form_path(template_id)
                 ext = st.session_state.get("extracted_fields", {})
-                default_nic = (st.session_state["local_pii_ram"]["nics"] or [""])[0]
-                default_phone = (st.session_state["local_pii_ram"]["phones"] or [""])[0]
+                ram = st.session_state.get("local_pii_ram", {})
+                prefill_ver = int(st.session_state.get("prefill_version", 0))
+                default_nic = (ram.get("nics") or [""])[0]
+                default_phone = (ram.get("phones") or [""])[0]
 
                 with st.container(border=True):
                     if template_id == "timber_cutting_permit":
@@ -1679,6 +3262,23 @@ else:
                         '</div>',
                         unsafe_allow_html=True,
                     )
+                    _non_en_langs = [l for l in st.session_state.get("doc_detected_languages", []) if l and l != "English"]
+                    _lc_fields = [str(f).replace("_", " ") for f in st.session_state.get("doc_low_confidence_fields", []) if str(f).strip()]
+                    if _non_en_langs or _lc_fields:
+                        _lang_prefix = (
+                            f"Some details were transliterated from {', '.join(_non_en_langs)} documents. "
+                            if _non_en_langs
+                            else ""
+                        )
+                        _fields_suffix = (
+                            f"Please double-check these editable fields before printing: <strong>{html.escape(', '.join(_lc_fields))}</strong>."
+                            if _lc_fields
+                            else "Please review the English spelling of names and addresses in the editable fields below before printing."
+                        )
+                        st.markdown(
+                            f'<div class="fds-alert fds-alert-info">{_lang_prefix}{_fields_suffix}</div>',
+                            unsafe_allow_html=True,
+                        )
                     if template_id == "nic_drp_1_7_8" and official_form_path:
                         meta = FORM_TEMPLATES["nic_drp_1_7_8"]
                         st.markdown(
@@ -1713,24 +3313,29 @@ else:
                         q_lower = st.session_state.get("user_query", "").lower()
                         default_reason_idx = 1 if any(w in q_lower for w in ("lost", "නැති", "duplicate", "missing")) else 0
 
-                        with st.form("nic_drp_official_form"):
+                        fb_family, fb_given, fb_surname = _split_full_name_for_nic(_get_best_citizen_name(ext, ram))
+                        nic_family_default = ext.get("family_name", "") or fb_family
+                        nic_given_default = ext.get("given_name", "") or fb_given
+                        nic_surname_default = ext.get("surname", "") or fb_surname
+
+                        with st.form(f"nic_drp_official_form_v{prefill_ver}"):
                             st.markdown("**Official Header (Page 1)**")
                             h1, h2, h3 = st.columns(3)
                             with h1:
                                 district = st.text_input("District", value=ext.get("district", ""))
                             with h2:
-                                ds_div = st.text_input("D.S. Division", value=ext.get("ds_division", ""))
+                                ds_div = st.text_input("D.S. Division", value=ext.get("ds_division", "") or ext.get("divisional_secretariat", ""))
                             with h3:
                                 gn_div = st.text_input("G.N. Number & Division", value=ext.get("gn_division", ""))
 
                             st.markdown("**Name in Full — English Block Letters (Page 1, Box 2)**")
                             n1, n2, n3 = st.columns(3)
                             with n1:
-                                family_name = st.text_input("Family Name", value=ext.get("family_name", ""))
+                                family_name = st.text_input("Family Name", value=nic_family_default)
                             with n2:
-                                given_name = st.text_input("Given Name(s)", value=ext.get("given_name", ""))
+                                given_name = st.text_input("Given Name(s)", value=nic_given_default)
                             with n3:
-                                surname = st.text_input("Surname", value=ext.get("surname", ""))
+                                surname = st.text_input("Surname", value=nic_surname_default)
 
                             st.markdown("**Personal & Birth Details (Page 2, Boxes 4–7)**")
                             p1, p2, p3 = st.columns(3)
@@ -1802,56 +3407,79 @@ else:
                                 "phone": phone_val,
                                 "email": email_val,
                             }
-                            st.session_state["generated_pdf_bytes"] = fill_nic_drp_form_pdf(nic_details)
-                            st.session_state["generated_pdf_name"] = "DRP_Form_B_NIC_Application_Filled.pdf"
+                            with _FrostedLoader(
+                                title="Preparing your official NIC form",
+                                step_text='Filling DRP Form "B" (DRP 1,7,8) with your verified details...',
+                                icon="pdf",
+                                footnote="Generated privately in local RAM",
+                                progress=20,
+                                stage="Filling official form",
+                            ) as loader:
+                                pdf_out = fill_nic_drp_form_pdf(nic_details)
+                                st.session_state["generated_pdf_bytes"] = pdf_out
+                                st.session_state["generated_pdf_name"] = "DRP_Form_B_NIC_Application_Filled.pdf"
+                                _open_pdf_preview_with_loader(
+                                    pdf_bytes=pdf_out,
+                                    file_name="DRP_Form_B_NIC_Application_Filled.pdf",
+                                    title='DRP Form "B" — National Identity Card Application',
+                                    subtitle="All filled pages are ready below. Download and print at 100% scale (A4).",
+                                    page_labels={
+                                        0: "Page 1 — Official Header & Full Name (Filled)",
+                                        1: "Page 2 — Personal Details & Address (Filled)",
+                                    },
+                                    loader=loader,
+                                )
 
                         if st.session_state.get("generated_pdf_bytes"):
-                            st.success("Your official DRP Form B is ready to download and print!")
-                            with st.expander("Preview Filled Form (Page 1 & Page 2)"):
-                                p_col1, p_col2 = st.columns(2)
-                                with p_col1:
-                                    st.image(
-                                        render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "filled.pdf", page_index=0),
-                                        caption="Page 1 (Filled)",
-                                        use_container_width=True,
+                            _fname = st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf")
+                            pb1, pb2 = st.columns(2, gap="small")
+                            with pb1:
+                                if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_nic_pdf"):
+                                    _open_pdf_preview_with_loader(
+                                        pdf_bytes=st.session_state["generated_pdf_bytes"],
+                                        file_name=_fname,
+                                        title='DRP Form "B" — National Identity Card Application',
+                                        subtitle="All filled pages are ready below. Download and print at 100% scale (A4).",
+                                        page_labels={
+                                            0: "Page 1 — Official Header & Full Name (Filled)",
+                                            1: "Page 2 — Personal Details & Address (Filled)",
+                                        },
                                     )
-                                with p_col2:
-                                    st.image(
-                                        render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "filled.pdf", page_index=1),
-                                        caption="Page 2 (Filled)",
-                                        use_container_width=True,
-                                    )
-                            st.download_button(
-                                label="⬇ Download Print-Ready PDF",
-                                data=st.session_state["generated_pdf_bytes"],
-                                file_name=st.session_state.get("generated_pdf_name", "DRP_Form_B_NIC_Application_Filled.pdf"),
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                            )
+                            with pb2:
+                                st.download_button(
+                                    label="⬇ Download Print-Ready PDF",
+                                    data=st.session_state["generated_pdf_bytes"],
+                                    file_name=_fname,
+                                    mime="application/pdf",
+                                    type="secondary",
+                                    use_container_width=True,
+                                    key="dl_nic_pdf_inline",
+                                )
 
                     elif template_id == "mta6_mta8" and official_form_path:
                         meta = FORM_TEMPLATES["mta6_mta8"]
 
-                        ram = st.session_state.get("local_pii_ram", {})
                         ram_nics = ram.get("nics") or []
+                        ram_names = ram.get("names") or []
                         default_transferor_nic = ram.get("transferor_nic") or (ram_nics[0] if len(ram_nics) >= 2 else "")
                         default_transferee_nic = ram.get("transferee_nic") or (ram_nics[1] if len(ram_nics) >= 2 else (ram_nics[0] if ram_nics else ""))
+                        fallback_buyer_name = ram.get("transferee_name") or (ram_names[-1] if ram_names else "")
+                        fallback_seller_name = ram.get("transferor_name") or (ram_names[0] if len(ram_names) >= 2 else "")
 
                         prefill_mta = {
                             "vehicle_no": ext.get("vehicle_no", ""),
                             "vehicle_purpose": ext.get("vehicle_purpose", ""),
                             "licensing_authority": ext.get("licensing_authority", ""),
                             "date_of_transfer": ext.get("date_of_transfer") or datetime.date.today().strftime("%Y-%m-%d"),
-                            "transferor_name": ext.get("transferor_name") or ram.get("transferor_name", ""),
+                            "transferor_name": _pick_fuller_name(ext.get("transferor_name"), fallback_seller_name),
                             "transferor_nic": default_transferor_nic,
                             "transferor_address": ext.get("transferor_address", ""),
-                            "transferee_name": ext.get("transferee_name") or ram.get("transferee_name", ""),
+                            "transferee_name": _pick_fuller_name(ext.get("transferee_name"), fallback_buyer_name),
                             "transferee_nic": default_transferee_nic,
-                            "transferee_address": ext.get("transferee_address", ""),
+                            "transferee_address": ext.get("transferee_address") or _get_best_citizen_address(ext),
                             "transferee_city": ext.get("transferee_city") or ext.get("city", ""),
                             "divisional_secretariat": ext.get("divisional_secretariat") or ext.get("ds_division", ""),
-                            "district": ext.get("district", ""),
+                            "district": ext.get("transferee_district") or ext.get("district", ""),
                         }
                         filled_count = sum(1 for v in prefill_mta.values() if str(v).strip())
                         total_count = len(prefill_mta)
@@ -1877,7 +3505,7 @@ else:
                             )
                             st.image(blank_preview, caption=meta["title"], use_container_width=True)
 
-                        with st.form("mta6_mta8_official_form"):
+                        with st.form(f"mta6_mta8_official_form_v{prefill_ver}"):
                             # Section 1: Shared Vehicle & Transfer Details (4 columns)
                             with st.container(border=True):
                                 st.markdown(
@@ -1963,36 +3591,117 @@ else:
                                 "divisional_secretariat": divisional_secretariat,
                                 "district": district,
                             }
-                            st.session_state["generated_pdf_bytes"] = fill_mta6_mta8_pdf(mta_details)
-                            st.session_state["generated_pdf_name"] = "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"
+                            with _FrostedLoader(
+                                title="Preparing DMT Transfer Forms",
+                                step_text="Filling official Form MTA 6 (Seller) & Form MTA 8 (Buyer)...",
+                                icon="pdf",
+                                footnote="Generated privately in local RAM",
+                                progress=20,
+                                stage="Filling official forms",
+                            ) as loader:
+                                pdf_out = fill_mta6_mta8_pdf(mta_details)
+                                st.session_state["generated_pdf_bytes"] = pdf_out
+                                st.session_state["generated_pdf_name"] = "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"
+                                _open_pdf_preview_with_loader(
+                                    pdf_bytes=pdf_out,
+                                    file_name="DMT_MTA6_MTA8_Vehicle_Transfer.pdf",
+                                    title="DMT Form MTA 6 & MTA 8 — Vehicle Ownership Transfer",
+                                    subtitle="Review all filled pages below. Both seller and buyer must sign the printed forms.",
+                                    page_labels={
+                                        0: "Page 1 — Form MTA 6 (Seller Copy · Filled)",
+                                        1: "Page 2 — Form MTA 6 Continuation / Instructions",
+                                        2: "Page 3 — Form MTA 8 (Buyer Copy · Filled)",
+                                        3: "Page 4 — Form MTA 8 Continuation / Instructions",
+                                    },
+                                    loader=loader,
+                                )
 
                         if st.session_state.get("generated_pdf_bytes"):
-                            st.success("Your official DMT Form MTA 6 & MTA 8 is ready to download and print!")
-                            with st.expander("Preview Filled Official Form (MTA 6 & MTA 8)"):
-                                m_col1, m_col2 = st.columns(2)
-                                with m_col1:
-                                    st.image(
-                                        render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "mta6_mta8.pdf", page_index=0),
-                                        caption="Page 1 — Form MTA 6 (Filled)",
-                                        use_container_width=True,
+                            _fname = st.session_state.get("generated_pdf_name", "DMT_MTA6_MTA8_Vehicle_Transfer.pdf")
+                            mb1, mb2 = st.columns(2, gap="small")
+                            with mb1:
+                                if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_mta_pdf"):
+                                    _open_pdf_preview_with_loader(
+                                        pdf_bytes=st.session_state["generated_pdf_bytes"],
+                                        file_name=_fname,
+                                        title="DMT Form MTA 6 & MTA 8 — Vehicle Ownership Transfer",
+                                        subtitle="Review all filled pages below. Both seller and buyer must sign the printed forms.",
+                                        page_labels={
+                                            0: "Page 1 — Form MTA 6 (Seller Copy · Filled)",
+                                            1: "Page 2 — Form MTA 6 Continuation / Instructions",
+                                            2: "Page 3 — Form MTA 8 (Buyer Copy · Filled)",
+                                            3: "Page 4 — Form MTA 8 Continuation / Instructions",
+                                        },
                                     )
-                                with m_col2:
-                                    st.image(
-                                        render_upload_to_jpeg_bytes(st.session_state["generated_pdf_bytes"], "mta6_mta8.pdf", page_index=2),
-                                        caption="Page 3 — Form MTA 8 (Filled)",
-                                        use_container_width=True,
-                                    )
-                            st.download_button(
-                                label="⬇ Download Print-Ready PDF",
-                                data=st.session_state["generated_pdf_bytes"],
-                                file_name=st.session_state.get("generated_pdf_name", "DMT_MTA6_MTA8_Vehicle_Transfer.pdf"),
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                            )
+                            with mb2:
+                                st.download_button(
+                                    label="⬇ Download Print-Ready PDF",
+                                    data=st.session_state["generated_pdf_bytes"],
+                                    file_name=_fname,
+                                    mime="application/pdf",
+                                    type="secondary",
+                                    use_container_width=True,
+                                    key="dl_mta_pdf_inline",
+                                )
 
                     elif template_id == "timber_cutting_permit" and official_form_path:
                         meta = FORM_TEMPLATES["timber_cutting_permit"]
+
+                        default_name = _get_best_citizen_name(ext, ram)
+                        default_addr = _get_best_citizen_address(ext)
+                        default_gn = ext.get("gn_division") or ext.get("ds_division") or ext.get("divisional_secretariat") or ""
+                        default_deed = ext.get("deed_no_date", "")
+                        default_land_name = ext.get("land_name", "")
+                        default_acres = ext.get("extent_acres") or "0"
+                        default_roods = ext.get("extent_roods") or "0"
+                        default_perches = ext.get("extent_perches", "")
+                        default_plan = ext.get("plan_no_date", "")
+                        default_lot = ext.get("lot_no", "")
+                        default_north = ext.get("boundary_north", "")
+                        default_south = ext.get("boundary_south", "")
+                        default_east = ext.get("boundary_east", "")
+                        default_west = ext.get("boundary_west", "")
+                        default_app_date = datetime.date.today().strftime("%Y-%m-%d")
+
+                        ownership_opts = ["Freehold (Sinnakkara)", "Shared (Hawul)", "Swarnabhoomi / Jayabhoomi"]
+                        ext_own = str(ext.get("ownership_type", "")).lower()
+                        default_own_idx = (
+                            1
+                            if "shared" in ext_own or "hawul" in ext_own
+                            else (2 if "swarna" in ext_own or "jaya" in ext_own else 0)
+                        )
+
+                        q_low = st.session_state.get("user_query", "").lower()
+                        q_tree_match = re.search(r"\b(\d{1,2})\s*k?\b", q_low)
+                        default_fell_count = q_tree_match.group(1) if q_tree_match else "1"
+                        default_reasons = (
+                            ["house_construction"]
+                            if any(w in q_low for w in ("house", "geyak", "hadanna", "build", "home", "නිවස"))
+                            else ["hazardous"]
+                        )
+
+                        prefill_timber_check = [
+                            default_name,
+                            default_addr,
+                            default_phone,
+                            default_gn,
+                            default_deed,
+                            default_land_name,
+                            default_perches,
+                            default_plan,
+                            default_lot,
+                            default_north,
+                            default_south,
+                            default_east,
+                            default_west,
+                        ]
+                        timber_filled = sum(1 for v in prefill_timber_check if str(v).strip())
+                        timber_fill_chip = (
+                            f'<span class="ws-pg-chip ws-pg-chip-you">{timber_filled} fields auto-filled from your documents</span>'
+                            if timber_filled > 0
+                            else '<span class="ws-pg-chip ws-pg-chip-you">Page 1: Filled by you below</span>'
+                        )
+
                         st.markdown(
                             '<div class="ws-docket">'
                             '<div>'
@@ -2000,7 +3709,7 @@ else:
                             f'<div class="ws-docket-title">{html.escape(meta["title"])}</div>'
                             '</div>'
                             '<div class="ws-page-guide">'
-                            '<span class="ws-pg-chip ws-pg-chip-you">Page 1: Filled by you below</span>'
+                            f'{timber_fill_chip}'
                             '<span class="ws-pg-chip">Pages 2 &amp; 3: Left blank for GN &amp; Timber Committee</span>'
                             '</div>'
                             '</div>',
@@ -2015,13 +3724,6 @@ else:
                             )
                             st.image(blank_preview, caption=meta["title"], use_container_width=True)
 
-                        default_name = " ".join(
-                            p for p in [ext.get("family_name", ""), ext.get("given_name", ""), ext.get("surname", "")] if p
-                        )
-                        default_addr = ", ".join(
-                            p for p in [ext.get("house_no", ""), ext.get("street", ""), ext.get("city", "")] if p
-                        )
-
                         reason_labels = {
                             "hazardous": "2) Hazardous / Dangerous (අනතුරුදායක නිසා)",
                             "house_construction": "3) Building a House (නිවාසය තැනීමට)",
@@ -2031,14 +3733,8 @@ else:
                             "public_development": "1) Public Development (පොදු සංවර්ධන)",
                             "court_order": "4) Court / Mediation Board Order (අධිකරණ තීරණය)",
                         }
-                        q_low = st.session_state.get("user_query", "").lower()
-                        default_reasons = (
-                            ["house_construction"]
-                            if any(w in q_low for w in ("house", "geyak", "hadanna", "build", "home", "නිවස"))
-                            else ["hazardous"]
-                        )
 
-                        with st.form("timber_cutting_official_form"):
+                        with st.form(f"timber_cutting_official_form_v{prefill_ver}"):
                             # Row 1: Section 1 (Items 1–7) | Section 2 (Items 8–10)
                             sec_r1_l, sec_r1_r = st.columns(2, gap="medium")
                             with sec_r1_l:
@@ -2058,14 +3754,15 @@ else:
                                     t_addr = st.text_input("2. Applicant's Address", value=default_addr)
                                     tc1, tc2 = st.columns(2)
                                     with tc1:
-                                        t_gn = st.text_input("4. Grama Niladhari Division", value=ext.get("gn_division", ""))
-                                        t_deed = st.text_input("5. Land Deed No. & Date", value="")
+                                        t_gn = st.text_input("4. Grama Niladhari Division", value=default_gn)
+                                        t_deed = st.text_input("5. Land Deed No. & Date", value=default_deed)
                                     with tc2:
                                         t_own = st.selectbox(
                                             "6. Land Ownership",
-                                            ["Freehold (Sinnakkara)", "Shared (Hawul)", "Swarnabhoomi / Jayabhoomi"],
+                                            ownership_opts,
+                                            index=default_own_idx,
                                         )
-                                        t_land_name = st.text_input("7. Name of Land", value="")
+                                        t_land_name = st.text_input("7. Name of Land", value=default_land_name)
 
                             with sec_r1_r:
                                 with st.container(border=True):
@@ -2078,20 +3775,20 @@ else:
                                     )
                                     ec1, ec2, ec3 = st.columns(3)
                                     with ec1:
-                                        t_acres = st.text_input("8a. Acres", value="0")
+                                        t_acres = st.text_input("8a. Acres", value=default_acres)
                                     with ec2:
-                                        t_roods = st.text_input("8b. Roods", value="0")
+                                        t_roods = st.text_input("8b. Roods", value=default_roods)
                                     with ec3:
-                                        t_perches = st.text_input("8c. Perches", value="")
+                                        t_perches = st.text_input("8c. Perches", value=default_perches)
                                     pc1, pc2 = st.columns(2)
                                     with pc1:
-                                        t_plan = st.text_input("9a. Survey Plan No. & Date", value="")
-                                        t_north = st.text_input("10a. North Boundary", value="")
-                                        t_east = st.text_input("10c. East Boundary", value="")
+                                        t_plan = st.text_input("9a. Survey Plan No. & Date", value=default_plan)
+                                        t_north = st.text_input("10a. North Boundary", value=default_north)
+                                        t_east = st.text_input("10c. East Boundary", value=default_east)
                                     with pc2:
-                                        t_lot = st.text_input("9b. Lot No.", value="")
-                                        t_south = st.text_input("10b. South Boundary", value="")
-                                        t_west = st.text_input("10d. West Boundary", value="")
+                                        t_lot = st.text_input("9b. Lot No.", value=default_lot)
+                                        t_south = st.text_input("10b. South Boundary", value=default_south)
+                                        t_west = st.text_input("10d. West Boundary", value=default_west)
 
                             # Row 2: Section 3 (Items 11–13) | Section 4 (Items 14–17)
                             sec_r2_l, sec_r2_r = st.columns(2, gap="medium")
@@ -2114,29 +3811,29 @@ else:
                                     with tr4:
                                         t_ex_palm = st.text_input("F. Palmyra", value="")
 
-                                    t_fell_count = st.text_input("12. Number of Trees Requested to Fell", value="1")
+                                    t_fell_count = st.text_input("12. Number of Trees Requested to Fell", value=default_fell_count)
 
                                     st.caption("13. Primary Tree Details (Row 1)")
                                     r1c1, r1c2, r1c3, r1c4 = st.columns(4)
                                     with r1c1:
-                                        t1_species = st.text_input("Species", value="Jack (Kos)", key="t1_sp")
+                                        t1_species = st.text_input("Species", value="Jack (Kos)", key=f"t1_sp_v{prefill_ver}")
                                     with r1c2:
-                                        t1_height = st.text_input("Height (ft)", value="", key="t1_ht")
+                                        t1_height = st.text_input("Height (ft)", value="", key=f"t1_ht_v{prefill_ver}")
                                     with r1c3:
-                                        t1_girth = st.text_input("Girth (ft)", value="", key="t1_gr")
+                                        t1_girth = st.text_input("Girth (ft)", value="", key=f"t1_gr_v{prefill_ver}")
                                     with r1c4:
-                                        t1_yield = st.text_input("Yield Status", value="Non-yielding", key="t1_yd")
+                                        t1_yield = st.text_input("Yield Status", value="Non-yielding", key=f"t1_yd_v{prefill_ver}")
 
                                     with st.expander("Add 2nd tree row (optional)"):
                                         r2c1, r2c2, r2c3, r2c4 = st.columns(4)
                                         with r2c1:
-                                            t2_species = st.text_input("Species", value="", key="t2_sp")
+                                            t2_species = st.text_input("Species", value="", key=f"t2_sp_v{prefill_ver}")
                                         with r2c2:
-                                            t2_height = st.text_input("Height (ft)", value="", key="t2_ht")
+                                            t2_height = st.text_input("Height (ft)", value="", key=f"t2_ht_v{prefill_ver}")
                                         with r2c3:
-                                            t2_girth = st.text_input("Girth (ft)", value="", key="t2_gr")
+                                            t2_girth = st.text_input("Girth (ft)", value="", key=f"t2_gr_v{prefill_ver}")
                                         with r2c4:
-                                            t2_yield = st.text_input("Yield Status", value="", key="t2_yd")
+                                            t2_yield = st.text_input("Yield Status", value="", key=f"t2_yd_v{prefill_ver}")
 
                             with sec_r2_r:
                                 with st.container(border=True):
@@ -2166,7 +3863,7 @@ else:
                                         value="",
                                         height=76,
                                     )
-                                    t_date = st.text_input("Application Date (YYYY-MM-DD)", value="")
+                                    t_date = st.text_input("Application Date (YYYY-MM-DD)", value=default_app_date)
 
                             submitted_timber = st.form_submit_button(
                                 "Prepare print-ready Timber Cutting Permit PDF",
@@ -2227,42 +3924,67 @@ else:
                                 "directions": t_directions,
                                 "application_date": t_date,
                             }
-                            st.session_state["generated_pdf_bytes"] = fill_timber_cutting_permit_pdf(timber_details)
-                            st.session_state["generated_pdf_name"] = "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
+                            with _FrostedLoader(
+                                title="Preparing Timber Cutting Permit",
+                                step_text="Filling official KTN/ADM/FORM-11 with your land & tree details...",
+                                icon="pdf",
+                                footnote="Generated privately in local RAM",
+                                progress=20,
+                                stage="Filling official form",
+                            ) as loader:
+                                pdf_out = fill_timber_cutting_permit_pdf(timber_details)
+                                st.session_state["generated_pdf_bytes"] = pdf_out
+                                st.session_state["generated_pdf_name"] = "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
+                                _open_pdf_preview_with_loader(
+                                    pdf_bytes=pdf_out,
+                                    file_name="KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf",
+                                    title="KTN/ADM/FORM-11 — Timber Cutting Permit Application",
+                                    subtitle="Page 1 is filled; Pages 2 & 3 are preserved blank for the Grama Niladhari and Timber Committee.",
+                                    page_labels={
+                                        0: "Page 1 — Applicant, Land & Tree Details (Filled)",
+                                        1: "Page 2 — Grama Niladhari Report (Leave for Officer)",
+                                        2: "Page 3 — Timber Committee Approval (Leave for Officer)",
+                                    },
+                                    loader=loader,
+                                )
 
                         if st.session_state.get("generated_pdf_bytes"):
-                            st.success("Your official Timber Cutting Permit (KTN/ADM/FORM-11) is ready to download and print!")
-                            with st.expander("Preview Filled Official Form (Page 1)"):
-                                st.image(
-                                    render_upload_to_jpeg_bytes(
-                                        st.session_state["generated_pdf_bytes"], "filled_timber.pdf", page_index=0
-                                    ),
-                                    caption="Page 1 (Filled — Pages 2 & 3 preserved for GN & Timber Committee)",
-                                    use_container_width=True,
-                                )
-                            st.download_button(
-                                label="⬇ Download Print-Ready PDF",
-                                data=st.session_state["generated_pdf_bytes"],
-                                file_name=st.session_state.get(
-                                    "generated_pdf_name", "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
-                                ),
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
+                            _fname = st.session_state.get(
+                                "generated_pdf_name", "KTN_ADM_FORM_11_Timber_Cutting_Permit_Filled.pdf"
                             )
+                            tb1, tb2 = st.columns(2, gap="small")
+                            with tb1:
+                                if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_timber_pdf"):
+                                    _open_pdf_preview_with_loader(
+                                        pdf_bytes=st.session_state["generated_pdf_bytes"],
+                                        file_name=_fname,
+                                        title="KTN/ADM/FORM-11 — Timber Cutting Permit Application",
+                                        subtitle="Page 1 is filled; Pages 2 & 3 are preserved blank for the Grama Niladhari and Timber Committee.",
+                                        page_labels={
+                                            0: "Page 1 — Applicant, Land & Tree Details (Filled)",
+                                            1: "Page 2 — Grama Niladhari Report (Leave for Officer)",
+                                            2: "Page 3 — Timber Committee Approval (Leave for Officer)",
+                                        },
+                                    )
+                            with tb2:
+                                st.download_button(
+                                    label="⬇ Download Print-Ready PDF",
+                                    data=st.session_state["generated_pdf_bytes"],
+                                    file_name=_fname,
+                                    mime="application/pdf",
+                                    type="secondary",
+                                    use_container_width=True,
+                                    key="dl_timber_pdf_inline",
+                                )
                     else:
                         st.caption(
                             "Official form template for this specific service isn't mapped yet — "
                             "you can still generate a clean print-ready preparation summary below."
                         )
-                        default_full_name = " ".join(
-                            p for p in [ext.get("family_name", ""), ext.get("given_name", ""), ext.get("surname", "")] if p
-                        )
-                        default_addr = ", ".join(
-                            p for p in [ext.get("house_no", ""), ext.get("street", ""), ext.get("city", "")] if p
-                        )
+                        default_full_name = _get_best_citizen_name(ext, ram)
+                        default_addr = _get_best_citizen_address(ext)
 
-                        with st.form("pdf_details_form"):
+                        with st.form(f"pdf_details_form_v{prefill_ver}"):
                             full_name = st.text_input("Full Name", value=default_full_name)
                             col_a, col_b = st.columns(2)
                             with col_a:
@@ -2270,7 +3992,7 @@ else:
                                 gn_div = st.text_input("Grama Niladhari Division", value=ext.get("gn_division", ""))
                             with col_b:
                                 phone_val = st.text_input("Phone Number", value=default_phone)
-                                ds_div = st.text_input("Divisional Secretariat", value=ext.get("ds_division", ""))
+                                ds_div = st.text_input("Divisional Secretariat", value=ext.get("ds_division", "") or ext.get("divisional_secretariat", ""))
                             address = st.text_input("Residential Address", value=default_addr)
                             purpose = st.text_area("Purpose / Request Details", value=f"Application for {service_name}", height=76)
                             submitted = st.form_submit_button("Prepare Print-Ready PDF", type="primary", use_container_width=True)
@@ -2285,115 +4007,55 @@ else:
                                 "ds_division": ds_div,
                                 "purpose": purpose,
                             }
-                            st.session_state["generated_pdf_bytes"] = generate_application_pdf(
-                                service_name=service_name,
-                                citizen_details=citizen_details,
-                                verified_docs=st.session_state["verified_docs"],
-                                case_data=case_data,
-                            )
-                            st.session_state["generated_pdf_name"] = f"sahanagov_{service_name.lower().replace(' ', '_')}.pdf"
+                            gen_fname = f"servelanka_{service_name.lower().replace(' ', '_')}.pdf"
+                            with _FrostedLoader(
+                                title="Preparing your print-ready PDF",
+                                step_text=f"Building your preparation summary for {service_name}...",
+                                icon="pdf",
+                                footnote="Generated privately in local RAM",
+                                progress=20,
+                                stage="Building PDF",
+                            ) as loader:
+                                pdf_out = generate_application_pdf(
+                                    service_name=service_name,
+                                    citizen_details=citizen_details,
+                                    verified_docs=st.session_state["verified_docs"],
+                                    case_data=case_data,
+                                )
+                                st.session_state["generated_pdf_bytes"] = pdf_out
+                                st.session_state["generated_pdf_name"] = gen_fname
+                                _open_pdf_preview_with_loader(
+                                    pdf_bytes=pdf_out,
+                                    file_name=gen_fname,
+                                    title=f"{service_name} — Print-Ready Summary",
+                                    subtitle="Review your preparation summary below, then download and print.",
+                                    loader=loader,
+                                )
 
                         if st.session_state.get("generated_pdf_bytes"):
-                            st.download_button(
-                                label="⬇ Download Print-Ready PDF",
-                                data=st.session_state["generated_pdf_bytes"],
-                                file_name=st.session_state.get("generated_pdf_name", "sahanagov_application.pdf"),
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                            )
+                            _fname = st.session_state.get("generated_pdf_name", "servelanka_application.pdf")
+                            gb1, gb2 = st.columns(2, gap="small")
+                            with gb1:
+                                if st.button("Open print-ready PDF preview", type="secondary", use_container_width=True, key="reopen_generic_pdf"):
+                                    _open_pdf_preview_with_loader(
+                                        pdf_bytes=st.session_state["generated_pdf_bytes"],
+                                        file_name=_fname,
+                                        title=f"{service_name} — Print-Ready Summary",
+                                        subtitle="Review your preparation summary below, then download and print.",
+                                    )
+                            with gb2:
+                                st.download_button(
+                                    label="⬇ Download Print-Ready PDF",
+                                    data=st.session_state["generated_pdf_bytes"],
+                                    file_name=_fname,
+                                    mime="application/pdf",
+                                    type="secondary",
+                                    use_container_width=True,
+                                    key="dl_generic_pdf_inline",
+                                )
 
             elif form_type == "paper_only":
-                with st.container(border=True):
-                    st.markdown(
-                        '<div class="ws-step-header">'
-                        '<div class="ws-step-badge">3</div>'
-                        '<div>'
-                        '<div class="ws-step-title">How to fill your paper form</div>'
-                        '<div class="ws-step-sub">Upload a photo of the blank office form for box-by-box help</div>'
-                        '</div>'
-                        '</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.caption(
-                        "Upload a photo or PDF of the empty paper form before writing any personal details to see "
-                        "what goes in each box and which sections to leave for the officer."
-                    )
-
-                    blank_form = st.file_uploader(
-                        "Upload blank paper form (JPG, PNG, or PDF)",
-                        type=["jpg", "jpeg", "png", "pdf"],
-                        key="blank_form_uploader",
-                    )
-                    form_page_idx = 0
-                    if blank_form is not None:
-                        raw_form_bytes = blank_form.getvalue()
-                        form_pages = get_upload_page_count(raw_form_bytes, filename=blank_form.name)
-                        if form_pages > 1:
-                            selected_form_page = st.number_input(
-                                f"Select blank form PDF page (1 – {form_pages})",
-                                min_value=1,
-                                max_value=form_pages,
-                                value=1,
-                                step=1,
-                                key="blank_form_pdf_page",
-                            )
-                            form_page_idx = int(selected_form_page) - 1
-
-                        if st.button("Decode blank form boxes", type="primary", use_container_width=True):
-                            with st.status("Decoding blank paper form...", expanded=True) as f_status:
-                                try:
-                                    form_img_bytes = render_upload_to_jpeg_bytes(
-                                        raw_form_bytes,
-                                        filename=blank_form.name,
-                                        page_index=form_page_idx,
-                                    )
-                                    guide = generate_paper_form_guide(
-                                        blank_form_image_bytes=form_img_bytes,
-                                        user_language=output_lang,
-                                        service_name=service_name,
-                                    )
-                                    st.session_state["paper_form_guide"] = guide
-                                    f_status.update(label="Form guide ready", state="complete", expanded=False)
-                                except Exception as exc:
-                                    f_status.update(label="Could not decode form", state="error", expanded=True)
-                                    st.error(f"Could not generate form guide: {exc}")
-
-                    guide_data = st.session_state.get("paper_form_guide")
-                    if guide_data:
-                        st.markdown(
-                            f'<div class="ws-card-head" style="margin-top:0.5rem;"><h2>{html.escape(str(guide_data.get("form_title", "Paper Form")))}</h2>'
-                            f'<span class="ws-badge-blue">Box-by-box guide</span></div>',
-                            unsafe_allow_html=True,
-                        )
-                        boxes_html = []
-                        for step in guide_data.get("steps", []):
-                            is_blank = bool(step.get("leave_blank"))
-                            tag_cls = "ws-tag-blank" if is_blank else "ws-tag-write"
-                            tag_lbl = "Leave blank · Office use" if is_blank else "Write here"
-                            boxes_html.append(
-                                '<div class="ws-box-item">'
-                                '<div class="ws-box-head">'
-                                f'<span class="ws-box-title">Box {html.escape(str(step.get("box_number", "")))} — {html.escape(str(step.get("field_label", "")))}</span>'
-                                f'<span class="{tag_cls}">{tag_lbl}</span>'
-                                '</div>'
-                                f'<div class="ws-box-desc">{html.escape(str(step.get("what_to_write", "")))}</div>'
-                                '</div>'
-                            )
-                        if boxes_html:
-                            st.markdown("".join(boxes_html), unsafe_allow_html=True)
-
-                        office_boxes = guide_data.get("office_use_boxes") or []
-                        if office_boxes:
-                            st.markdown(
-                                f'<div class="law-citation-bar"><strong>Do not fill (office use only):</strong> {html.escape(", ".join(office_boxes))}</div>',
-                                unsafe_allow_html=True,
-                            )
-                        tips = guide_data.get("tips") or []
-                        if tips:
-                            st.markdown("**Counter tips:**")
-                            for tip in tips:
-                                st.write(f"• {tip}")
+                _render_optional_paper_form_helper(service_name=service_name, output_lang=output_lang)
 
             if st.button("Back to verify documents", type="secondary", use_container_width=True, key="back_to_step_2"):
                 st.session_state["active_step"] = 2
@@ -2403,7 +4065,7 @@ else:
     st.markdown('<div class="ws-footer-divider"></div>', unsafe_allow_html=True)
     f1, f2, f3 = st.columns(3)
     with f1:
-        if st.button("Save Progress", type="secondary", use_container_width=True, key="footer_save"):
+        if st.button(_ui_t("save_progress", output_lang), type="secondary", use_container_width=True, key="footer_save"):
             payload = {
                 "user_query": st.session_state.get("user_query", ""),
                 "case_data": case_data,
@@ -2414,10 +4076,10 @@ else:
             local_storage.setItem(LOCAL_STORAGE_KEY, json.dumps(payload))
             st.success("Progress saved in your browser (0 server storage).")
     with f2:
-        if st.button("Start a New Request", type="secondary", use_container_width=True, key="footer_new_req"):
+        if st.button(_ui_t("start_new", output_lang), type="secondary", use_container_width=True, key="footer_new_req"):
             _return_to_services()
             st.rerun()
     with f3:
-        if st.button("Clear & Delete Data", type="secondary", use_container_width=True, key="footer_clear"):
+        if st.button(_ui_t("clear_data", output_lang), type="secondary", use_container_width=True, key="footer_clear"):
             _clear_all_session_data(local_storage)
             st.rerun()

@@ -132,11 +132,12 @@
     animation: pulseDot 2.2s ease-in-out infinite;
 }
 
-/* Warm Pastel Hero Section (exact LifeSG homepage gradient) */
+/* Light Civic Sky Hero Section (Landing Page) */
 .lifesg-hero {
-    background: linear-gradient(165.09deg, rgba(243, 237, 255, 0.14), rgba(253, 242, 224, 0.68) 55.3%, rgba(255, 216, 216, 0.38) 81.01%), #FFFFFF;
-    border: 1px solid var(--fds-border);
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(243, 249, 255, 0.92) 55%, rgba(226, 240, 254, 0.88) 100%);
+    border: 1px solid rgba(182, 212, 242, 0.85);
     border-radius: var(--fds-radius-xl);
+    box-shadow: 0 4px 18px rgba(24, 78, 142, 0.06);
     padding: 1.75rem 2rem !important;
     margin-top: 1.25rem;
     margin-bottom: 1.5rem;
@@ -149,7 +150,7 @@
     line-height: 1.25 !important;
     letter-spacing: -0.02rem !important;
     font-weight: 700 !important;
-    color: var(--fds-text) !important;
+    color: #15365E !important;
     margin: 0 auto !important;
     max-width: 42rem;
 }
@@ -222,11 +223,14 @@ div[data-testid="stVerticalBlockBorderWrapper"]:hover {
 }
 
 /* Primary Buttons (LifeSG Solid Civic Blue with tactile hover/press) */
-button[kind="primary"] {
+button[kind="primary"],
+button[data-testid="stBaseButton-primary"],
+[data-testid="stDownloadButton"] button[kind="primary"],
+[data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"] {
     background-color: var(--fds-primary) !important;
     color: #FFFFFF !important;
     border: 1px solid var(--fds-primary) !important;
-    border-radius: var(--fds-radius-sm) !important;
+    border-radius: var(--fds-radius-md) !important;
     font-weight: 600 !important;
     font-size: 0.95rem !important;
     min-height: 2.75rem !important;
@@ -234,7 +238,17 @@ button[kind="primary"] {
     transition: background-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease !important;
 }
 
-button[kind="primary"]:hover {
+button[kind="primary"] *,
+button[data-testid="stBaseButton-primary"] *,
+[data-testid="stDownloadButton"] button[kind="primary"] *,
+[data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"] * {
+    color: #FFFFFF !important;
+}
+
+button[kind="primary"]:hover,
+button[data-testid="stBaseButton-primary"]:hover,
+[data-testid="stDownloadButton"] button[kind="primary"]:hover,
+[data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"]:hover {
     background-color: var(--fds-primary-hover) !important;
     border-color: var(--fds-primary-hover) !important;
     transform: translateY(-1px) !important;
@@ -1238,6 +1252,38 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(.ws-checklist-anchor) div[da
     margin-bottom: 0.6rem;
 }
 
+.ws-box-item-filled {
+    border-color: #BFE3CB;
+    border-left: 4px solid var(--fds-success-border);
+    background-color: #F7FBF9;
+}
+
+.ws-box-value {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding: 0.35rem 0.65rem;
+    margin: 0.35rem 0 0.4rem 0;
+    border-radius: 6px;
+    background-color: var(--fds-surface);
+    border: 1px solid #CDE8D6;
+    font-size: 0.9rem;
+    color: var(--fds-text);
+}
+
+.ws-box-value-k {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--fds-success-text);
+}
+
+.ws-box-value-v {
+    font-weight: 700;
+    color: var(--fds-text);
+    font-variant-numeric: tabular-nums;
+}
+
 .ws-box-head {
     display: flex;
     justify-content: space-between;
@@ -1543,7 +1589,391 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(.ws-checklist-anchor) div[da
 @media (max-width: 640px) {
     .ws-penalty-grid,
     .ws-speed-grid,
-    .ws-party-box {
+    .ws-party-box,
+    .auth-grid {
         grid-template-columns: 1fr;
     }
+}
+
+/* ==========================================================================
+   Official Authorities to Contact Card & Optional Paper Form Helper
+   ========================================================================== */
+.auth-header-sub {
+    font-size: 0.84rem;
+    color: var(--fds-text-subtler);
+    margin: -0.35rem 0 0.85rem 0;
+}
+
+.auth-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+    margin-bottom: 0.75rem;
+}
+
+.auth-item {
+    background-color: #F8FAFC;
+    border: 1px solid #E6ECF4;
+    border-radius: var(--fds-radius-md);
+    padding: 0.75rem 0.9rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.3rem;
+}
+
+.auth-item-resolved {
+    background-color: #F5FAFF;
+    border-color: #C7E0F8;
+}
+
+.auth-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.auth-name {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--fds-text);
+    line-height: 1.3;
+}
+
+.auth-role {
+    font-size: 0.8rem;
+    color: var(--fds-text-subtler);
+    line-height: 1.4;
+}
+
+.auth-phone-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    margin-top: 0.2rem;
+}
+
+.auth-phone-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #1768BE !important;
+    text-decoration: none !important;
+    background-color: #EBF5FF;
+    border: 1px solid #CBE3FA;
+    border-radius: 999px;
+    padding: 0.16rem 0.6rem;
+}
+
+.auth-phone-link:hover {
+    background-color: #DCEEFF;
+    border-color: #96C7F5;
+}
+
+.auth-web-link {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #475569 !important;
+    text-decoration: underline !important;
+}
+
+.auth-web-link:hover {
+    color: #1768BE !important;
+}
+
+.auth-pending-pill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #64748B;
+    background-color: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    border-radius: 999px;
+    padding: 0.14rem 0.55rem;
+    width: fit-content;
+    margin-top: 0.15rem;
+}
+
+.auth-gic-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    background-color: #EBF5FF;
+    border: 1px solid #CBE3FA;
+    border-radius: var(--fds-radius-md);
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 0.75rem;
+}
+
+.auth-gic-left {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+}
+
+.auth-gic-title {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #0F2C59;
+}
+
+.auth-gic-sub {
+    font-size: 0.78rem;
+    color: #335478;
+}
+
+.auth-loc-prompt {
+    font-size: 0.84rem;
+    color: var(--fds-text-subtle);
+    line-height: 1.45;
+}
+
+.ws-opt-helper-box {
+    background-color: #F8FAFC;
+    border: 1px dashed #CBD5E1;
+    border-radius: var(--fds-radius-md);
+    padding: 0.85rem 1rem;
+    margin-top: 0.5rem;
+    margin-bottom: 0.65rem;
+}
+
+.ws-opt-helper-title {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--fds-text);
+    margin-bottom: 0.18rem;
+}
+
+.ws-opt-helper-desc {
+    font-size: 0.82rem;
+    color: var(--fds-text-subtler);
+    line-height: 1.45;
+}
+
+/* ==========================================================================
+   Centered Frosted Popup Loading Overlay (Service, Verify, PDF & Form Guide)
+   ========================================================================== */
+@keyframes sgFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes sgCardPop {
+    from { opacity: 0; transform: translateY(8px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes sgSpinCw {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@keyframes sgSpinCcw {
+    from { transform: rotate(360deg); }
+    to { transform: rotate(0deg); }
+}
+
+@keyframes sgBarSheen {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+}
+
+.sg-loader-backdrop {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 999999 !important;
+    background: rgba(15, 36, 66, 0.28);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    animation: sgFadeIn 0.16s ease-out both;
+}
+
+.sg-loader-card {
+    width: 100%;
+    max-width: 390px;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(182, 212, 242, 0.92);
+    border-radius: 18px;
+    box-shadow: 0 22px 54px rgba(15, 36, 66, 0.20), 0 4px 14px rgba(59, 158, 255, 0.10);
+    padding: 1.85rem 1.75rem 1.55rem 1.75rem;
+    text-align: center;
+    animation: sgCardPop 0.22s ease-out both;
+}
+
+.sg-loader-ring-wrap {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    margin: 0 auto 1.05rem auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sg-loader-ring-outer {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 3.5px solid #E2EFFC;
+    border-top-color: #3B9EFF;
+    border-right-color: #60B2FF;
+    animation: sgSpinCw 0.95s cubic-bezier(0.45, 0.15, 0.55, 0.85) infinite;
+}
+
+.sg-loader-ring-inner {
+    position: absolute;
+    inset: 9px;
+    border-radius: 50%;
+    border: 2.5px solid transparent;
+    border-bottom-color: #93C5FD;
+    border-left-color: #BFDBFE;
+    animation: sgSpinCcw 1.35s linear infinite;
+}
+
+.sg-loader-core {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: #EBF5FF;
+    color: #1768BE;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sg-loader-title {
+    font-size: 1.04rem;
+    font-weight: 700;
+    color: #15365E;
+    margin-bottom: 0.32rem;
+    line-height: 1.3;
+}
+
+.sg-loader-step {
+    font-size: 0.86rem;
+    color: #475569;
+    line-height: 1.48;
+    min-height: 2.2em;
+    margin-bottom: 0.85rem;
+}
+
+.sg-loader-prog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 0.35rem;
+}
+
+.sg-loader-prog-pct {
+    font-weight: 700;
+    color: #1768BE;
+    font-variant-numeric: tabular-nums;
+}
+
+.sg-loader-bar-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: #E6F0FA;
+    overflow: hidden;
+    margin-bottom: 0.7rem;
+}
+
+.sg-loader-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #3B9EFF 0%, #60B2FF 50%, #2188F3 100%);
+    background-size: 200% 100%;
+    transition: width 0.35s cubic-bezier(0.25, 0.8, 0.25, 1);
+    animation: sgBarSheen 2.1s linear infinite;
+}
+
+.sg-loader-foot {
+    font-size: 0.74rem;
+    color: #64748B;
+}
+
+/* ==========================================================================
+   Print-Ready PDF Preview Modal Styling (Clean, Stripped & Properly Aligned)
+   ========================================================================== */
+div[role="dialog"] [data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #F4F7FB !important;
+    border: 1px solid #DCE5F0 !important;
+    border-radius: 10px !important;
+    padding: 0.75rem 0.9rem !important;
+    box-shadow: none !important;
+    animation: none !important;
+}
+
+div[role="dialog"] [data-testid="stVerticalBlockBorderWrapper"]:hover {
+    border-color: #DCE5F0 !important;
+    box-shadow: none !important;
+}
+
+div[role="dialog"] [data-testid="stImage"] {
+    margin: 0 !important;
+}
+
+div[role="dialog"] [data-testid="stImage"] img {
+    border: 1px solid #D5E0EC !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+.sg-pdf-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    background: #F5FAFF;
+    border: 1px solid #D4E6F8;
+    border-radius: 10px;
+    padding: 0.68rem 0.95rem;
+    margin-bottom: 0.55rem;
+}
+
+.sg-pdf-meta-title {
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: #15365E;
+    line-height: 1.3;
+}
+
+.sg-pdf-meta-sub {
+    font-size: 0.8rem;
+    color: #475569;
+    margin-top: 0.1rem;
+}
+
+.sg-pdf-page-tag {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #1768BE;
+    background: #EBF5FF;
+    border: 1px solid #CBE3FA;
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    margin: 0.25rem 0 0.4rem 0;
+    display: inline-block;
+}
+
+.sg-pdf-actions-gap {
+    height: 0.4rem;
 }

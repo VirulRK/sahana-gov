@@ -19,8 +19,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 # Cached EasyOCR reader singleton so model weights load only once per process
 _OCR_READER: easyocr.Reader | None = None
 
-# Normalize overly large mobile camera photos so EasyOCR stays fast & accurate
-MAX_OCR_DIM = 1800
+# Keep high enough resolution so fine Sinhala/Tamil vowel modifiers (pilla/kombuwa) remain crisp
+MAX_OCR_DIM = 2400
 
 # Sri Lankan PII regex patterns (tolerant of spaces, hyphens, slashes, dots & parens)
 OLD_NIC_PATTERN = re.compile(
@@ -93,7 +93,7 @@ def load_upload_as_pil_image(
             raise ValueError("Uploaded PDF has no pages.")
         safe_idx = min(max(0, page_index), len(pdf) - 1)
         page = pdf[safe_idx]
-        bitmap = page.render(scale=2.2)  # ~158 DPI for crisp local OCR & Vision
+        bitmap = page.render(scale=2.6)  # ~187 DPI so dense Sinhala/Tamil diacritics stay sharp
         pil_img = bitmap.to_pil().convert("RGB")
         page.close()
         pdf.close()
@@ -395,7 +395,7 @@ def redact_pii_locally(
         _draw_redaction_bar(draw, rect)
 
     output_buffer = io.BytesIO()
-    redacted_image.save(output_buffer, format="JPEG", quality=92)
+    redacted_image.save(output_buffer, format="JPEG", quality=94)
     redacted_bytes = output_buffer.getvalue()
 
     detected_pii = {
